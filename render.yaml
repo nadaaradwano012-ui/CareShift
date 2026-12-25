@@ -1,0 +1,15 @@
+# Render blueprint. With this file in the repo root, Render can create the whole
+# service from Dashboard > New + > Blueprint, with no form filling.
+services:
+  - type: web
+    name: careshift-lite
+    runtime: python
+    plan: free
+    buildCommand: 'echo "No dependencies to install. CareShift-Lite uses the Python standard library only."'
+    startCommand: python app.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.14.10
+      - key: CARESHIFT_SECRET
+        generateValue: true

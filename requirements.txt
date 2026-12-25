@@ -1,0 +1,2 @@
+# CareShift-Lite has no third-party dependencies. It runs on the Python standard library.
+# This file exists only so hosting build tools that look for requirements.txt do not fail.
