@@ -1,15 +1,14 @@
-"""Fatigue Risk Index (FR-11) - the same model as the Flask version.
+"""Estimated Operational Fatigue Risk (FRI) - FR-11.
 
     working_hours_score  = min(100, consecutive_working_hours / 8 * 100)
     break_interval_score = min(100, hours_since_last_break / 4 * 100)
     workload_score       = min(100, active_workload_points / 20 * 100)
 
-    Fatigue Risk Index   = 0.40 * working_hours_score
-                         + 0.30 * break_interval_score
-                         + 0.30 * workload_score
+    FRI = 0.40 * H + 0.30 * B + 0.30 * W
 
-Risk levels: 0-39 Low, 40-69 Moderate, 70-100 High.
-Prototype estimate, not a clinical measurement.
+Risk categories: 0 <= FRI < 40 Low, 40 <= FRI < 70 Moderate, 70 <= FRI <= 100 High.
+
+FRI is an operational estimate. It is not a medical assessment.
 """
 
 from datetime import datetime
@@ -20,21 +19,22 @@ import data
 # CONFIGURATION BLOCK - every tunable constant of the model lives here.
 # ---------------------------------------------------------------------------
 FATIGUE_CONFIG = {
-    "WORKING_HOURS_FULL_SCORE": 8.0,
-    "BREAK_INTERVAL_FULL_SCORE": 4.0,
-    "WORKLOAD_FULL_SCORE": 20.0,
+    "WORKING_HOURS_FULL_SCORE": 8.0,   # H: hours of continuous work scoring 100
+    "BREAK_INTERVAL_FULL_SCORE": 4.0,  # B: hours since the last break scoring 100
+    "WORKLOAD_FULL_SCORE": 20.0,       # W: active workload points scoring 100
     "WEIGHT_WORKING_HOURS": 0.40,
     "WEIGHT_BREAK_INTERVAL": 0.30,
     "WEIGHT_WORKLOAD": 0.30,
-    "LOW_MAX": 39,
-    "MODERATE_MAX": 69,
+    "LOW_BOUND": 40,                   # FRI < 40 -> Low
+    "MODERATE_BOUND": 70,              # 40 <= FRI < 70 -> Moderate, >= 70 -> High
     "HIGH_FATIGUE_ALERT_THRESHOLD": 70,
     "MAX_COUNTED_HOURS": 24.0,
 }
 
-PROTOTYPE_NOTE = (
-    "Fatigue scores are prototype estimates calculated from shift start time, "
-    "last break time and active workload. They are not clinical measurements."
+FRI_LABEL = "Estimated Operational Fatigue Risk"
+DISCLAIMER = (
+    "FRI is an operational estimate based on recorded workload, working hours, and break "
+    "information. It is not a medical assessment."
 )
 
 
@@ -58,9 +58,8 @@ def consecutive_working_hours(staff, now=None):
         started = data.parse_or_none(shift["start"]) if shift else None
     if started is None:
         return 0.0
-    return _clamp(
-        (now - started).total_seconds() / 3600.0, 0.0, FATIGUE_CONFIG["MAX_COUNTED_HOURS"]
-    )
+    return _clamp((now - started).total_seconds() / 3600.0, 0.0,
+                  FATIGUE_CONFIG["MAX_COUNTED_HOURS"])
 
 
 def hours_since_last_break(staff, now=None):
@@ -73,21 +72,16 @@ def hours_since_last_break(staff, now=None):
         reference = data.parse_or_none(shift["start"]) if shift else None
     if reference is None:
         return 0.0
-    return _clamp(
-        (now - reference).total_seconds() / 3600.0, 0.0, FATIGUE_CONFIG["MAX_COUNTED_HOURS"]
-    )
+    return _clamp((now - reference).total_seconds() / 3600.0, 0.0,
+                  FATIGUE_CONFIG["MAX_COUNTED_HOURS"])
 
 
 def risk_level(index):
-    if index <= FATIGUE_CONFIG["LOW_MAX"]:
+    if index < FATIGUE_CONFIG["LOW_BOUND"]:
         return "Low"
-    if index <= FATIGUE_CONFIG["MODERATE_MAX"]:
+    if index < FATIGUE_CONFIG["MODERATE_BOUND"]:
         return "Moderate"
     return "High"
-
-
-def risk_css(level):
-    return {"Low": "success", "Moderate": "warning", "High": "danger"}.get(level, "secondary")
 
 
 def compute_fatigue(staff, now=None):
@@ -114,7 +108,6 @@ def compute_fatigue(staff, now=None):
     return {
         "index": index,
         "level": level,
-        "level_css": risk_css(level),
         "working_hours": round(working_hours, 2),
         "hours_since_break": round(since_break, 2),
         "workload_points": workload,
@@ -123,7 +116,8 @@ def compute_fatigue(staff, now=None):
         "workload_score": round(workload_score, 1),
         "active_task_count": len(tasks),
         "is_high": index >= cfg["HIGH_FATIGUE_ALERT_THRESHOLD"],
-        "note": PROTOTYPE_NOTE,
+        "label": FRI_LABEL,
+        "disclaimer": DISCLAIMER,
     }
 
 

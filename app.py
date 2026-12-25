@@ -1,4 +1,4 @@
-"""CareShift-Lite - zero-dependency build of the CareShift web application.
+"""CareShift - zero-dependency build of the CareShift web application.
 
 Runs on the Python standard library alone: http.server for the web server,
 sqlite3 for the database, plain Python strings for the HTML.
@@ -9,15 +9,18 @@ sqlite3 for the database, plain Python strings for the HTML.
 
 import os
 import re
+import sqlite3
 import sys
+import traceback
+import uuid
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import db
 import handlers
+import ui
 import web
-from views_common import error_page
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -37,6 +40,7 @@ ROUTES = [
     ("GET", r"/login", handlers.login_get),
     ("POST", r"/login", handlers.login_post),
     ("GET", r"/logout", handlers.logout),
+    ("POST", r"/profile/password", handlers.profile_password),
 
     ("GET", r"/supervisor/dashboard", handlers.supervisor_dashboard),
     ("GET", r"/supervisor/staff", handlers.staff_list),
@@ -46,7 +50,6 @@ ROUTES = [
     ("GET", r"/supervisor/staff/(\d+)/edit", handlers.staff_edit_get),
     ("POST", r"/supervisor/staff/(\d+)/edit", handlers.staff_edit_post),
     ("POST", r"/supervisor/staff/(\d+)/toggle", handlers.staff_toggle),
-    ("POST", r"/supervisor/staff/(\d+)/end-break", handlers.staff_end_break),
 
     ("GET", r"/supervisor/shifts", handlers.shifts_get),
     ("POST", r"/supervisor/shifts", handlers.shifts_post),
@@ -57,48 +60,67 @@ ROUTES = [
     ("GET", r"/supervisor/tasks/new", handlers.task_new_get),
     ("POST", r"/supervisor/tasks/new", handlers.task_new_post),
     ("GET", r"/supervisor/tasks/(\d+)", handlers.task_detail),
-    ("GET", r"/supervisor/tasks/(\d+)/recommend", handlers.task_recommend),
+    ("POST", r"/supervisor/tasks/(\d+)/status", handlers.task_status),
+    ("GET", r"/supervisor/tasks/(\d+)/assign", handlers.task_assign_page),
     ("POST", r"/supervisor/tasks/(\d+)/assign", handlers.task_assign),
     ("POST", r"/supervisor/tasks/(\d+)/reject", handlers.task_reject),
-    ("POST", r"/supervisor/tasks/(\d+)/status", handlers.task_status),
+    ("GET", r"/supervisor/assignments", handlers.assignments_page),
 
-    ("GET", r"/supervisor/requests", handlers.requests_page),
+    ("GET", r"/supervisor/breaks", handlers.breaks_page),
+    ("POST", r"/supervisor/breaks/(\d+)/(approve|reject|start|end)", handlers.break_action),
+    ("GET", r"/supervisor/assistance", handlers.assistance_page),
+    ("POST", r"/supervisor/assistance/(\d+)/(review|resolve|reject)", handlers.assistance_action),
+
+    ("GET", r"/supervisor/alerts", handlers.alerts_page),
     ("POST", r"/supervisor/alerts/read-all", handlers.alerts_read_all),
     ("POST", r"/supervisor/alerts/(\d+)/read", handlers.alert_read),
-    ("POST", r"/supervisor/requests/break/(\d+)/(approve|reject)", handlers.decide_break),
-    ("POST", r"/supervisor/requests/assistance/(\d+)/(approve|reject)", handlers.decide_assistance),
+    ("GET", r"/supervisor/audit", handlers.audit_page),
+    ("GET", r"/supervisor/profile", handlers.supervisor_profile),
 
     ("GET", r"/me/dashboard", handlers.staff_dashboard),
+    ("GET", r"/me/tasks", handlers.staff_tasks_page),
     ("GET", r"/me/tasks/(\d+)", handlers.staff_task_detail),
     ("POST", r"/me/tasks/(\d+)/status", handlers.staff_task_status),
-    ("POST", r"/me/break-request", handlers.staff_break_request),
-    ("POST", r"/me/assistance-request", handlers.staff_assistance_request),
+    ("GET", r"/me/breaks", handlers.staff_breaks_page),
+    ("POST", r"/me/breaks/request", handlers.staff_break_request),
+    ("POST", r"/me/breaks/(\d+)/start", handlers.staff_break_start),
+    ("POST", r"/me/breaks/(\d+)/end", handlers.staff_break_end),
+    ("GET", r"/me/assistance", handlers.staff_assistance_page),
+    ("POST", r"/me/assistance", handlers.staff_assistance_request),
     ("GET", r"/me/notifications", handlers.staff_notifications),
     ("POST", r"/me/notifications/(\d+)/read", handlers.staff_notification_read),
+    ("GET", r"/me/profile", handlers.staff_profile),
 
     ("GET", r"/admin/dashboard", handlers.admin_dashboard),
+    ("GET", r"/admin/users", handlers.admin_users),
     ("POST", r"/admin/users/new", handlers.admin_user_new),
+    ("POST", r"/admin/users/(\d+)/toggle", handlers.admin_user_toggle),
+    ("GET", r"/admin/staff", handlers.admin_staff),
+    ("GET", r"/admin/roles", handlers.admin_roles),
+    ("GET", r"/admin/skills", handlers.admin_skills),
     ("POST", r"/admin/skills/new", handlers.admin_skill_new),
+    ("GET", r"/admin/audit", handlers.admin_audit),
+    ("GET", r"/admin/profile", handlers.admin_profile),
 ]
 
 COMPILED = [(method, re.compile(pattern), view) for method, pattern, view in ROUTES]
 
 
 class CareShiftHandler(BaseHTTPRequestHandler):
-    server_version = "CareShiftLite/1.0"
+    server_version = "CareShift/2.0"
 
-    # -- helpers ---------------------------------------------------------
     def _cookies(self):
         raw = self.headers.get("Cookie")
         jar = {}
-        if raw:
-            parsed = SimpleCookie()
-            try:
-                parsed.load(raw)
-            except Exception:
-                return jar
-            for key, morsel in parsed.items():
-                jar[key] = morsel.value
+        if not raw:
+            return jar
+        parsed = SimpleCookie()
+        try:
+            parsed.load(raw)
+        except Exception:
+            return jar
+        for key, morsel in parsed.items():
+            jar[key] = morsel.value
         return jar
 
     def _read_form(self):
@@ -157,21 +179,40 @@ class CareShiftHandler(BaseHTTPRequestHandler):
                 continue
             try:
                 response = view(request, *match.groups())
-            except Exception:  # keep the demo alive, show the trace in the console
-                import traceback
-
-                traceback.print_exc()
-                response = web.Response(
-                    error_page(request.user, 500, "Something went wrong on the server."),
-                    status=500,
-                )
+            except Exception as error:
+                response = self._server_error(path, error)
             self._write(response)
             return
 
-        self._write(
-            web.Response(error_page(request.user, 404, "That page or record does not exist."),
-                         status=404)
-        )
+        self._write(web.Response(
+            ui.standalone("Not found",
+                          '<div style="padding:48px;text-align:center"><h1>404</h1>'
+                          "<p>That page does not exist.</p>"
+                          "<p><a href='/'>Back to my dashboard</a></p></div>"),
+            status=404))
+
+    def _server_error(self, path, error):
+        """Render a friendly 500 page and print the full traceback to the terminal."""
+        reference = uuid.uuid4().hex[:8]
+        detail = traceback.format_exc()
+        banner = "=== CareShift error {} on {} ===".format(reference, path)
+        sys.stderr.write("\n{}\n{}\n".format(banner, detail))
+        sys.stderr.flush()
+        try:
+            with open(os.path.join(BASE_DIR, "careshift-errors.log"), "a",
+                      encoding="utf-8") as log:
+                log.write("{}\n{}\n\n".format(banner, detail))
+        except OSError:
+            pass
+        hint = ""
+        if isinstance(error, sqlite3.DatabaseError):
+            hint = ("This is a database problem. Close the app, delete careshift.db next to "
+                    "app.py, and start it again: a fresh demo database is created on startup.")
+        return web.Response(
+            ui.error_page(500, "Something went wrong on the server",
+                          "Technical detail: {}: {}".format(type(error).__name__, error),
+                          reference, hint),
+            status=500)
 
     def do_GET(self):
         self._dispatch("GET")
@@ -179,21 +220,49 @@ class CareShiftHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._dispatch("POST")
 
-    def log_message(self, fmt, *args):  # quieter console, still useful
+    def log_message(self, fmt, *args):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
 
 def main():
-    db.init_db()
-    if not db.is_seeded():
-        db.seed_database()
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), CareShiftHandler)
-    print("CareShift-Lite running on http://127.0.0.1:{}  (Ctrl+C to stop)".format(PORT))
-    print("Demo accounts: supervisor/super123, nurse1/nurse123, admin/admin123")
+    print("CareShift - Python {} on {}".format(sys.version.split()[0], sys.platform), flush=True)
+    print("Database: {}".format(db.DB_PATH), flush=True)
+    try:
+        state = db.ensure_schema()
+    except Exception:
+        print("\nThe database could not be prepared. Full detail below:\n", flush=True)
+        traceback.print_exc()
+        print("\nDelete careshift.db next to app.py and start again.", flush=True)
+        return
+
+    if state == "rebuilt":
+        print("The existing careshift.db was from an older version of CareShift. It has been "
+              "renamed (careshift.db.old-...) and a fresh demo database was created.", flush=True)
+    elif state == "created":
+        print("Created a new database.", flush=True)
+
+    try:
+        if not db.is_seeded():
+            db.seed_database()
+    except Exception:
+        print("\nSeeding failed. Full detail below:\n", flush=True)
+        traceback.print_exc()
+        return
+
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), CareShiftHandler)
+    except OSError as error:
+        print("Could not listen on port {}: {}".format(PORT, error), flush=True)
+        print("Another copy may already be running. Close it, or start with "
+              "CARESHIFT_PORT=5055 python app.py", flush=True)
+        return
+
+    print("CareShift running on http://127.0.0.1:{}  (Ctrl+C to stop)".format(PORT), flush=True)
+    print("Demo accounts: supervisor/super123, nurse1/nurse123, admin/admin123", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nStopping.")
+        print("\nStopping.", flush=True)
         server.shutdown()
 
 

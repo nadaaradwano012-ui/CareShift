@@ -1,289 +1,241 @@
-"""HTML for the supervisor screens (mirrors templates/supervisor/*)."""
+"""Supervisor pages, assembled from the design system in ui.py."""
 
 from security import fmt
-from views_common import (
-    alert_type_badge,
+from services import fatigue
+from ui import (
+    availability_badges,
     badge,
-    duty_badges,
+    button,
+    card,
+    chart_bars,
+    donut,
+    empty_state,
     esc,
-    fatigue_badge,
-    fatigue_bars,
+    metric_row,
+    page_head,
     priority_badge,
+    progress,
+    risk_badge,
+    risk_ring,
     stat_card,
+    stat_card_ref,
     status_badge,
+    table,
+    workload_badge,
 )
 
 
-def dashboard_body(stats, rows, pending_tasks, alerts, break_requests, assistance_requests, note):
-    cards = "".join(
-        [
-            stat_card("On duty", stats["on_duty"], "of {} staff".format(stats["staff_total"]),
-                      "people", "primary"),
-            stat_card("Available now", stats["available"],
-                      "of {} staff".format(stats["staff_total"]), "person-check", "success"),
-            stat_card("On break", stats["on_break"], "of {} staff".format(stats["staff_total"]),
-                      "cup-hot", "info"),
-            stat_card("High fatigue", stats["high_fatigue"],
-                      "of {} staff".format(stats["staff_total"]), "activity", "danger"),
-            stat_card("Department workload", stats["department_workload"],
-                      "points over {} active tasks".format(stats["active_tasks"]),
-                      "clipboard2-data", "warning"),
-            stat_card("Pending tasks", stats["pending_tasks"], "waiting for assignment",
-                      "hourglass-split", "secondary"),
-        ]
+def _fmt(value, pattern="%H:%M"):
+    return fmt(value, pattern) if value else "—"
+
+
+def _staff_cell(staff, sub=None):
+    sub = sub if sub is not None else staff["job_title"]
+    return '<div class="who">{name}</div><div class="sub">{sub}</div>'.format(
+        name=esc(staff["full_name"]), sub=esc(sub)
     )
 
-    staff_rows = "".join(
-        """
-            <tr>
-              <td>
-                <a href="/supervisor/staff/{id}" class="fw-semibold text-decoration-none">{name}</a>
-                <div class="small text-body-secondary">{title}</div>
-              </td>
-              <td>{duty}</td>
-              <td class="text-center">{tasks}</td>
-              <td class="text-center">{points}</td>
-              <td>{fatigue}</td>
-              <td class="small text-body-secondary">{h} / {b} / {w}</td>
-            </tr>""".format(
-            id=staff["id"],
-            name=esc(staff["full_name"]),
-            title=esc(staff["job_title"]),
-            duty=duty_badges(staff),
-            tasks=picture["active_task_count"],
-            points=picture["workload_points"],
-            fatigue=fatigue_badge(picture),
-            h="{:.0f}".format(picture["working_hours_score"]),
-            b="{:.0f}".format(picture["break_interval_score"]),
-            w="{:.0f}".format(picture["workload_score"]),
-        )
-        for staff, picture in rows
+
+# ---------------------------------------------------------------------------
+# dashboard
+# ---------------------------------------------------------------------------
+def dashboard(stats, rows, pending_breaks, pending_assistance, alerts, now):
+    total = max(stats["total"], 1)
+
+    def pct(value):
+        return (value / float(total)) * 100.0
+
+    cards = "".join([
+        stat_card_ref("Staff on duty", stats["active"], stats["total"], pct(stats["active"]),
+                      tone="blue", mode="bar",
+                      foot_left="{} available now".format(stats["available"]),
+                      foot_right="{} on break".format(stats["on_break"])),
+        stat_card_ref("Available now", stats["available"], stats["total"],
+                      pct(stats["available"]), tone="green", mode="ring",
+                      foot_left="ready for a new task",
+                      foot_right="{} at high FRI".format(stats["high_fatigue"])),
+        stat_card_ref("On break", stats["on_break"], stats["total"], pct(stats["on_break"]),
+                      tone="orange", mode="bar",
+                      foot_left="{} break request{} pending".format(
+                          stats["pending_breaks"], "" if stats["pending_breaks"] == 1 else "s"),
+                      foot_right="approved breaks are not active"),
+        stat_card_ref("Off duty", stats["off_duty"], stats["total"], pct(stats["off_duty"]),
+                      tone="purple", mode="ring",
+                      foot_left="not on a shift",
+                      foot_right="of {} staff".format(stats["total"])),
+    ])
+
+    max_points = max([picture["workload_points"] for _, picture, _, _ in rows] or [1])
+    workload_rows = [
+        (staff["full_name"], picture["workload_points"], max(max_points, 1),
+         "red" if picture["workload_points"] >= 10 else
+         "orange" if picture["workload_points"] >= 5 else "blue")
+        for staff, picture, _, _ in sorted(rows, key=lambda r: -r[1]["workload_points"])
+    ]
+
+    risk_counts = {"Low": 0, "Moderate": 0, "High": 0}
+    for _, picture, _, _ in rows:
+        risk_counts[picture["level"]] += 1
+    fatigue_chart = donut(
+        [("Low risk", risk_counts["Low"], "green"),
+         ("Moderate risk", risk_counts["Moderate"], "orange"),
+         ("High risk", risk_counts["High"], "red")],
+        center_value=str(len(rows)),
+        center_label="staff",
     )
 
-    pending_rows = "".join(
-        """
-            <tr>
-              <td>{title}</td>
-              <td>{priority}</td>
-              <td class="small">{skill}</td>
-              <td class="text-center">{points}</td>
-              <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="/supervisor/tasks/{id}/recommend">Recommend</a></td>
-            </tr>""".format(
-            title=esc(task["title"]),
-            priority=priority_badge(task),
-            skill=esc(task["skill_name"]),
-            points=task["workload_points"],
-            id=task["id"],
-        )
-        for task in pending_tasks
-    ) or '<tr><td colspan="5" class="text-body-secondary small">No pending tasks. Every task has an owner.</td></tr>'
+    staff_rows = []
+    for staff, picture, shift, skills in rows:
+        staff_rows.append([
+            '<td>{}</td>'.format(_staff_cell(staff)),
+            '<td class="sub">{}</td>'.format(esc(shift["name"]) if shift else "—"),
+            "<td>{}</td>".format(availability_badges(staff)),
+            '<td class="num">{}</td>'.format(picture["active_task_count"]),
+            '<td class="num">{}</td>'.format(picture["workload_points"]),
+            '<td class="num">{:.0f}</td>'.format(picture["index"]),
+            "<td>{}</td>".format(risk_badge(picture["level"])),
+            '<td><div class="row-actions">'
+            '<a class="btn btn-secondary btn-sm" href="/supervisor/staff/{id}">View</a>'
+            "</div></td>".format(id=staff["id"]),
+        ])
 
-    alert_items = "".join(
-        """
-        <li class="list-group-item">
-          <div class="d-flex justify-content-between gap-2">
-            <div>
-              {type_badge}
-              <div class="small mt-1">{message}</div>
-              <div class="text-body-secondary" style="font-size:.75rem">{when}</div>
-            </div>
-            <form method="post" action="/supervisor/alerts/{id}/read">
-              <button class="btn btn-sm btn-outline-secondary" title="Mark as read"><i class="bi bi-check2"></i></button>
-            </form>
-          </div>
-        </li>""".format(
-            type_badge=alert_type_badge(alert["alert_type"]),
-            message=esc(alert["message"]),
-            when=fmt(alert["created_at"], "%H:%M"),
-            id=alert["id"],
+    request_items = []
+    for row in pending_breaks:
+        request_items.append(
+            '<div class="list-item"><div class="grow">'
+            '<div class="who">{name} · break</div>'
+            '<div class="sub">{reason}</div>'
+            '<div class="meta">{when} · {minutes} min requested</div></div>'
+            '<div class="row-actions" style="flex-wrap:nowrap">'
+            '<form method="post" action="/supervisor/breaks/{id}/approve">'
+            '<button class="btn btn-success btn-sm">Approve</button></form>'
+            '<a class="btn btn-secondary btn-sm" href="/supervisor/breaks">Open</a>'
+            "</div></div>".format(
+                name=esc(row["staff_name"]), reason=esc(row["reason"] or "No reason given"),
+                when=_fmt(row["created_at"], "%d %b %H:%M"), minutes=row["requested_minutes"] or 0,
+                id=row["id"],
+            )
         )
-        for alert in alerts
-    ) or '<li class="list-group-item small text-body-secondary">No unread alerts.</li>'
+    for row in pending_assistance:
+        request_items.append(
+            '<div class="list-item"><div class="grow">'
+            '<div class="who">{name} · assistance</div>'
+            '<div class="sub">{reason}</div>'
+            '<div class="meta">{when}</div></div>'
+            '<div class="row-actions">'
+            '<a class="btn btn-secondary btn-sm" href="/supervisor/assistance">Open</a>'
+            "</div></div>".format(
+                name=esc(row["staff_name"]), reason=esc(row["reason"] or "No reason given"),
+                when=_fmt(row["created_at"], "%d %b %H:%M"),
+            )
+        )
+    requests_html = "".join(request_items) or empty_state(
+        "No pending requests", "Break and assistance requests appear here as staff submit them.",
+        "check")
 
-    request_items = "".join(
-        """
-        <div class="list-group-item">
-          <div class="d-flex justify-content-between">
-            <div><span class="badge bg-info">Break</span> <strong class="small">{name}</strong>
-              <div class="small text-body-secondary">{reason}</div></div>
-            <div class="text-nowrap">
-              <form method="post" action="/supervisor/requests/break/{id}/approve" class="d-inline">
-                <button class="btn btn-sm btn-success">Approve</button>
-              </form>
-              <form method="post" action="/supervisor/requests/break/{id}/reject" class="d-inline">
-                <button class="btn btn-sm btn-outline-danger">Reject</button>
-              </form>
-            </div>
-          </div>
-        </div>""".format(name=esc(row["staff_name"]), reason=esc(row["reason"] or "No reason given"),
-                          id=row["id"])
-        for row in break_requests
-    ) + "".join(
-        """
-        <div class="list-group-item">
-          <div class="d-flex justify-content-between">
-            <div><span class="badge bg-secondary">Assistance</span> <strong class="small">{name}</strong>
-              <div class="small text-body-secondary">{reason}</div></div>
-            <div class="text-nowrap">
-              <form method="post" action="/supervisor/requests/assistance/{id}/approve" class="d-inline">
-                <button class="btn btn-sm btn-success">Approve</button>
-              </form>
-              <form method="post" action="/supervisor/requests/assistance/{id}/reject" class="d-inline">
-                <button class="btn btn-sm btn-outline-danger">Reject</button>
-              </form>
-            </div>
-          </div>
-        </div>""".format(name=esc(row["staff_name"]), reason=esc(row["reason"] or "No reason given"),
-                          id=row["id"])
-        for row in assistance_requests
+    alert_items = []
+    for alert in alerts[:6]:
+        alert_items.append(
+            '<div class="list-item{unread}"><div class="grow">'
+            '<div class="who">{title}</div>'
+            '<div class="sub">{message}</div>'
+            '<div class="meta">{when}</div></div>'
+            '<div class="row-actions"><a class="btn btn-secondary btn-sm" '
+            'href="/supervisor/alerts">Open</a></div></div>'.format(
+                unread="" if alert["is_read"] else " unread",
+                title=esc(alert["alert_type"]),
+                message=esc(alert["message"]),
+                when=_fmt(alert["created_at"], "%d %b %H:%M"),
+            )
+        )
+    alerts_html = "".join(alert_items) or empty_state(
+        "No active alerts", "Operational conditions that need attention will appear here.",
+        "bell")
+
+    body = page_head(
+        "Department overview",
+        "Live workload, estimated fatigue risk and open decisions for the emergency department.",
+        button("New task", "/supervisor/tasks/new", "primary", "plus")
+        + button("Break management", "/supervisor/breaks", "secondary", "coffee"),
     )
-    if not request_items:
-        request_items = '<div class="list-group-item small text-body-secondary">No open requests.</div>'
-
-    return """
-<div class="d-flex justify-content-between align-items-end mb-3 flex-wrap gap-2">
-  <div>
-    <h1 class="h3 mb-1">Department overview</h1>
-    <p class="text-body-secondary mb-0 small">Live workload, fatigue risk and open decisions for the emergency department.</p>
-  </div>
-  <div class="d-flex gap-2">
-    <a class="btn btn-outline-primary btn-sm" href="/supervisor/tasks/new"><i class="bi bi-plus-lg"></i> New task</a>
-    <a class="btn btn-outline-secondary btn-sm" href="/supervisor/shifts"><i class="bi bi-calendar-week"></i> Shifts</a>
-  </div>
-</div>
-
-<div class="row g-3 mb-4">{cards}</div>
-
-<div class="row g-4">
-  <div class="col-xl-8">
-    <div class="card mb-4">
-      <div class="card-header bg-white d-flex justify-content-between align-items-center">
-        <span class="section-title">Staff workload &amp; fatigue risk</span>
-        <a class="small" href="/supervisor/staff">Manage staff &rarr;</a>
-      </div>
-      <div class="table-responsive">
-        <table class="table table-sm table-hover mb-0 align-middle">
-          <thead class="table-light">
-            <tr><th>Staff</th><th>Status</th><th class="text-center">Active tasks</th>
-              <th class="text-center">Workload pts</th><th>Fatigue risk</th>
-              <th>Sub-scores (h / break / work)</th></tr>
-          </thead>
-          <tbody>{staff_rows}</tbody>
-        </table>
-      </div>
-      <div class="card-footer bg-white small text-body-secondary"><i class="bi bi-info-circle"></i> {note}</div>
+    body += '<div class="grid grid-4" style="margin-bottom:20px">{}</div>'.format(cards)
+    body += """
+    <div class="grid grid-2-1">
+      {workload}
+      {fatigue}
     </div>
-
-    <div class="card">
-      <div class="card-header bg-white d-flex justify-content-between align-items-center">
-        <span class="section-title">Pending tasks needing assignment</span>
-        <a class="small" href="/supervisor/tasks?status=Pending">All pending &rarr;</a>
+    <div class="grid grid-2-1" style="margin-top:20px">
+      {staff_table}
+      <div>
+        {requests}
+        {alerts}
       </div>
-      <div class="table-responsive">
-        <table class="table table-sm mb-0 align-middle">
-          <thead class="table-light"><tr><th>Task</th><th>Priority</th><th>Required skill</th>
-            <th class="text-center">Points</th><th></th></tr></thead>
-          <tbody>{pending_rows}</tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-
-  <div class="col-xl-4">
-    <div class="card mb-4">
-      <div class="card-header bg-white d-flex justify-content-between align-items-center">
-        <span class="section-title">Unread alerts</span>
-        <form method="post" action="/supervisor/alerts/read-all">
-          <button class="btn btn-sm btn-link p-0" type="submit">Mark all read</button>
-        </form>
-      </div>
-      <ul class="list-group list-group-flush">{alert_items}</ul>
-      <div class="card-footer bg-white"><a class="small" href="/supervisor/requests">Open alerts &amp; requests &rarr;</a></div>
-    </div>
-
-    <div class="card">
-      <div class="card-header bg-white section-title">Open requests</div>
-      <div class="list-group list-group-flush">{request_items}</div>
-    </div>
-  </div>
-</div>""".format(cards=cards, staff_rows=staff_rows, note=esc(note),
-                 pending_rows=pending_rows, alert_items=alert_items,
-                 request_items=request_items)
-
-
-def staff_list_body(rows, note):
-    body_rows = "".join(
-        """
-        <tr>
-          <td>
-            <a class="fw-semibold text-decoration-none" href="/supervisor/staff/{id}">{name}</a>
-            <div class="small text-body-secondary">{title}{phone}</div>
-          </td>
-          <td class="small">{skills}</td>
-          <td class="small">{shift}</td>
-          <td>{duty}</td>
-          <td class="text-center">{tasks}</td>
-          <td>{fatigue}</td>
-          <td class="text-end text-nowrap">
-            <form method="post" action="/supervisor/staff/{id}/toggle" class="d-inline">
-              <input type="hidden" name="field" value="on_duty">
-              <button class="btn btn-sm btn-outline-secondary">{duty_action}</button>
-            </form>
-            <form method="post" action="/supervisor/staff/{id}/toggle" class="d-inline">
-              <input type="hidden" name="field" value="available">
-              <button class="btn btn-sm btn-outline-secondary">{av_action}</button>
-            </form>
-            {end_break}
-            <a class="btn btn-sm btn-outline-primary" href="/supervisor/staff/{id}/edit">Edit</a>
-          </td>
-        </tr>""".format(
-            id=staff["id"],
-            name=esc(staff["full_name"]),
-            title=esc(staff["job_title"]),
-            phone=" &middot; {}".format(esc(staff["phone"])) if staff["phone"] else "",
-            skills="".join(
-                '<span class="badge bg-light text-dark border me-1">{}</span>'.format(esc(s["name"]))
-                for s in skills
-            ) or '<span class="text-body-secondary">No skills recorded</span>',
-            shift=esc(shift["name"]) if shift else '<span class="text-body-secondary">No shift today</span>',
-            duty=duty_badges(staff),
-            tasks=picture["active_task_count"],
-            fatigue=fatigue_badge(picture),
-            duty_action="Set off duty" if staff["on_duty"] else "Set on duty",
-            av_action="Make unavailable" if staff["available"] else "Make available",
-            end_break=(
-                '<form method="post" action="/supervisor/staff/{}/end-break" class="d-inline">'
-                '<button class="btn btn-sm btn-info">End break</button></form>'.format(staff["id"])
-                if staff["on_break"] else ""
+    </div>""".format(
+        workload=card(
+            "Staff workload overview",
+            chart_bars(workload_rows, "No workload yet",
+                       "Assign a task and the distribution appears here."),
+            hint="Active workload points per staff member (Assigned + In Progress).",
+        ),
+        fatigue=card(
+            "Fatigue risk distribution",
+            fatigue_chart
+            + '<div class="card-foot" style="padding:14px 0 0;border:0">{}</div>'.format(
+                esc(fatigue.DISCLAIMER)),
+            hint="FRI bands: 0-39 Low, 40-69 Moderate, 70-100 High.",
+        ),
+        staff_table=card(
+            "Staff overview",
+            table(
+                ["Staff", "Shift", "Availability", "Tasks", "Points", "FRI", "Risk", ""],
+                staff_rows,
+                "No staff records", "Add staff to start managing the department.", "users",
             ),
-        )
-        for staff, picture, shift, skills in rows
+            actions=button("Manage staff", "/supervisor/staff", "secondary", small=True),
+        ),
+        requests=card("Pending requests", requests_html,
+                      actions='<a class="btn btn-secondary btn-sm" href="/supervisor/breaks">All</a>'),
+        alerts=card("Active alerts", alerts_html,
+                    actions='<a class="btn btn-secondary btn-sm" href="/supervisor/alerts">All</a>'),
     )
-
-    return """
-<div class="d-flex justify-content-between align-items-end mb-3 flex-wrap gap-2">
-  <div>
-    <h1 class="h3 mb-1">Staff management</h1>
-    <p class="text-body-secondary small mb-0">Duty status, availability, skills and current fatigue risk. Changes recalculate workload everywhere immediately.</p>
-  </div>
-  <a class="btn btn-primary" href="/supervisor/staff/new"><i class="bi bi-person-plus"></i> Add staff</a>
-</div>
-
-<div class="card">
-  <div class="table-responsive">
-    <table class="table table-hover align-middle mb-0">
-      <thead class="table-light">
-        <tr><th>Staff</th><th>Skills</th><th>Current shift</th><th>Status</th>
-          <th class="text-center">Active tasks</th><th>Fatigue risk</th><th class="text-end">Actions</th></tr>
-      </thead>
-      <tbody>{rows}</tbody>
-    </table>
-  </div>
-  <div class="card-footer bg-white small text-body-secondary"><i class="bi bi-info-circle"></i> {note}</div>
-</div>""".format(rows=body_rows, note=esc(note))
+    return body
 
 
-def staff_form_body(skills, staff, values):
+# ---------------------------------------------------------------------------
+# staff management
+# ---------------------------------------------------------------------------
+def staff_list(rows, note):
+    body_rows = []
+    for staff, picture, shift, skills in rows:
+        body_rows.append([
+            "<td>{}</td>".format(_staff_cell(staff)),
+            '<td>{}</td>'.format(" ".join(
+                badge(skill["name"], "grey") for skill in skills) or '<span class="sub">None</span>'),
+            '<td class="sub">{}</td>'.format(esc(shift["name"]) if shift else "—"),
+            "<td>{}</td>".format(availability_badges(staff)),
+            '<td class="num">{}</td>'.format(picture["active_task_count"]),
+            '<td class="num">{}</td>'.format(picture["workload_points"]),
+            "<td>{}</td>".format(risk_badge(picture["level"], picture["index"])),
+            '<td><div class="row-actions">'
+            '<a class="btn btn-secondary btn-sm" href="/supervisor/staff/{id}">View</a>'
+            '<a class="btn btn-secondary btn-sm" href="/supervisor/staff/{id}/edit">Edit</a>'
+            "</div></td>".format(id=staff["id"]),
+        ])
+    body = page_head(
+        "Staff management",
+        "Duty, availability, skills and estimated fatigue risk for every staff member.",
+        button("Add staff", "/supervisor/staff/new", "primary", "plus"),
+    )
+    body += card(
+        "All staff",
+        table(["Staff", "Skills", "Current shift", "Availability", "Tasks", "Points", "FRI", ""],
+              body_rows, "No staff records yet", "Add the first staff member.", "users"),
+        footer=note,
+    )
+    return body
+
+
+def staff_form(skills, staff, values):
     values = values or {}
     name = values.get("full_name", staff["full_name"] if staff else "")
     title = values.get("job_title", staff["job_title"] if staff else "Nurse")
@@ -301,192 +253,192 @@ def staff_form_body(skills, staff, values):
         selected = [str(s["id"]) for s in (staff["skills"] if staff else [])]
 
     skill_boxes = "".join(
-        """
-                <div class="col-md-4">
-                  <div class="form-check">
-                    <input class="form-check-input" type="checkbox" name="skill_ids" value="{id}"
-                           id="skill{id}" {checked}>
-                    <label class="form-check-label" for="skill{id}">{name}</label>
-                  </div>
-                </div>""".format(
-            id=skill["id"],
-            name=esc(skill["name"]),
+        '<label class="check"><input type="checkbox" name="skill_ids" value="{id}" {checked}>'
+        "<span>{name}</span></label>".format(
+            id=skill["id"], name=esc(skill["name"]),
             checked="checked" if str(skill["id"]) in selected else "",
         )
         for skill in skills
     )
 
-    return """
-<div class="row justify-content-center">
-  <div class="col-xl-8">
-    <div class="card">
-      <div class="card-header bg-white section-title">{heading}</div>
-      <div class="card-body">
-        <form method="post">
-          <div class="row g-3">
-            <div class="col-md-6">
-              <label class="form-label" for="full_name">Full name</label>
-              <input class="form-control" id="full_name" name="full_name" required value="{name}">
-            </div>
-            <div class="col-md-6">
-              <label class="form-label" for="job_title">Job title</label>
-              <input class="form-control" id="job_title" name="job_title" value="{title}">
-            </div>
-            <div class="col-md-6">
-              <label class="form-label" for="phone">Phone</label>
-              <input class="form-control" id="phone" name="phone" value="{phone}">
-            </div>
-            <div class="col-md-6 d-flex align-items-end gap-4">
-              <div class="form-check">
-                <input class="form-check-input" type="checkbox" id="on_duty" name="on_duty" {on_duty}>
-                <label class="form-check-label" for="on_duty">On duty now</label>
-              </div>
-              <div class="form-check">
-                <input class="form-check-input" type="checkbox" id="available" name="available" {available}>
-                <label class="form-check-label" for="available">Available for tasks</label>
-              </div>
-            </div>
-            <div class="col-12">
-              <label class="form-label">Skills</label>
-              <div class="row g-2">{skill_boxes}</div>
-              <div class="form-text">A staff member can only be recommended for a task when they hold its required skill (BR-05).</div>
+    body = page_head("Edit staff member" if staff else "Add staff member",
+                     "Skills decide which tasks a person can be recommended for.")
+    body += card("Profile", """
+      <form method="post">
+        <div class="form-grid">
+          <div class="field">
+            <label class="lbl" for="full_name">Full name</label>
+            <input class="input" id="full_name" name="full_name" required value="{name}">
+          </div>
+          <div class="field">
+            <label class="lbl" for="job_title">Job title</label>
+            <input class="input" id="job_title" name="job_title" value="{title}">
+          </div>
+          <div class="field">
+            <label class="lbl" for="phone">Phone</label>
+            <input class="input" id="phone" name="phone" value="{phone}">
+          </div>
+          <div class="field">
+            <label class="lbl">Availability</label>
+            <div style="display:flex;gap:18px;padding-top:8px">
+              <label class="check"><input type="checkbox" name="on_duty" {on_duty}>
+                <span>On duty now</span></label>
+              <label class="check"><input type="checkbox" name="available" {available}>
+                <span>Available for tasks</span></label>
             </div>
           </div>
-          <div class="mt-4 d-flex gap-2">
-            <button class="btn btn-primary" type="submit">{submit}</button>
-            <a class="btn btn-outline-secondary" href="/supervisor/staff">Cancel</a>
+          <div class="field full">
+            <label class="lbl">Skills</label>
+            <div class="choice-grid">{skill_boxes}</div>
+            <div class="help">A staff member can only be recommended for a task when they hold
+              its required skill (BR-05).</div>
           </div>
-        </form>
-      </div>
-    </div>
-  </div>
-</div>""".format(
-        heading="Edit staff member" if staff else "Add a staff member",
-        name=esc(name),
-        title=esc(title),
-        phone=esc(phone),
-        on_duty="checked" if on_duty else "",
-        available="checked" if available else "",
+        </div>
+        <div style="display:flex;gap:10px;margin-top:20px">
+          <button class="btn btn-primary" type="submit">{submit}</button>
+          <a class="btn btn-secondary" href="/supervisor/staff">Cancel</a>
+        </div>
+      </form>""".format(
+        name=esc(name), title=esc(title), phone=esc(phone),
+        on_duty="checked" if on_duty else "", available="checked" if available else "",
         skill_boxes=skill_boxes,
         submit="Save changes" if staff else "Add staff member",
-    )
+    ))
+    return body
 
 
-def staff_detail_body(staff, picture, tasks, shift, skills):
-    task_items = "".join(
-        """
-        <li class="list-group-item d-flex justify-content-between align-items-start">
-          <div>
-            <a class="text-decoration-none" href="/supervisor/tasks/{id}">{title}</a>
-            <div class="small">{priority} {status}</div>
-          </div>
-          <span class="badge bg-light text-dark border">{points} pts</span>
-        </li>""".format(
-            id=task["id"], title=esc(task["title"]), priority=priority_badge(task),
-            status=status_badge(task), points=task["workload_points"],
-        )
+def staff_detail(staff, picture, tasks, shift, skills, account_active):
+    task_rows = [
+        [
+            '<td><a href="/supervisor/tasks/{id}">{title}</a></td>'.format(
+                id=task["id"], title=esc(task["title"])),
+            "<td>{}</td>".format(priority_badge(task["priority"])),
+            "<td>{}</td>".format(workload_badge(task["workload_level"])),
+            "<td>{}</td>".format(status_badge(task["status"])),
+        ]
         for task in tasks
-    ) or '<li class="list-group-item small text-body-secondary">No active tasks.</li>'
+    ]
+
+    breakdown = "".join([
+        metric_row("Working hours", "{:.0f}".format(picture["working_hours_score"]),
+                   progress(picture["working_hours_score"], 100, "blue")),
+        metric_row("Break delay", "{:.0f}".format(picture["break_interval_score"]),
+                   progress(picture["break_interval_score"], 100, "orange")),
+        metric_row("Workload", "{:.0f}".format(picture["workload_score"]),
+                   progress(picture["workload_score"], 100, "purple")),
+    ])
+
+    body = page_head(
+        staff["full_name"],
+        "{} · {} · {}".format(
+            staff["job_title"], staff["phone"] or "no phone",
+            "account active" if account_active else "account inactive"),
+        button("Back to staff", "/supervisor/staff", "secondary", "arrow-left")
+        + button("Edit", "/supervisor/staff/{}/edit".format(staff["id"]), "primary"),
+    )
+    body += """
+    <div class="grid grid-1-2">
+      <div>
+        {summary}
+        {fri}
+      </div>
+      {tasks}
+    </div>""".format(
+        summary=card("Availability", """
+          <div style="margin-bottom:14px">{duty}</div>
+          <dl class="kv">
+            <dt>Current shift</dt><dd>{shift}</dd>
+            <dt>Shift started</dt><dd>{started}</dd>
+            <dt>Last break</dt><dd>{last_break}</dd>
+            <dt>Skills</dt><dd>{skills}</dd>
+          </dl>
+          <div style="display:flex;gap:8px;margin-top:16px">
+            <form method="post" action="/supervisor/staff/{id}/toggle">
+              <input type="hidden" name="field" value="on_duty">
+              <button class="btn btn-secondary btn-sm">{duty_action}</button>
+            </form>
+            <form method="post" action="/supervisor/staff/{id}/toggle">
+              <input type="hidden" name="field" value="available">
+              <button class="btn btn-secondary btn-sm">{av_action}</button>
+            </form>
+          </div>""".format(
+            duty=availability_badges(staff),
+            shift=esc(shift["name"]) if shift else "Not on a shift now",
+            started=_fmt(staff["shift_started_at"]),
+            last_break=_fmt(staff["last_break_at"]),
+            skills=" ".join(badge(s["name"], "grey") for s in skills) or "None",
+            id=staff["id"],
+            duty_action="Set off duty" if staff["on_duty"] else "Set on duty",
+            av_action="Make unavailable" if staff["available"] else "Make available",
+        )),
+        fri=card(
+            fatigue.FRI_LABEL,
+            risk_ring(picture["index"], picture["level"])
+            + '<div style="margin-top:18px">{}</div>'.format(breakdown)
+            + '<div class="help" style="margin-top:14px">{}</div>'.format(
+                esc(fatigue.DISCLAIMER)),
+            hint="FRI = 0.40H + 0.30B + 0.30W",
+        ),
+        tasks=card(
+            "Current tasks",
+            table(["Task", "Priority", "Workload", "Status"], task_rows,
+                  "No active tasks", "This staff member has no assigned work.", "tasks"),
+        ),
+    )
+    return body
+
+
+# ---------------------------------------------------------------------------
+# shifts
+# ---------------------------------------------------------------------------
+def schedule_grid(schedule, now):
+    """Week/day schedule grid: time bands down the side, one column per day."""
+    header = ['<th class="row-head">Time</th>']
+    for day in schedule["days"]:
+        label = day["label"] + (" · today" if day["is_today"] else "")
+        header.append("<th>{}</th>".format(label))
+
+    rows = []
+    for band_index, band in enumerate(schedule["bands"]):
+        cells = ['<td class="row-head">{}</td>'.format(band["label"])]
+        for day_index, day in enumerate(schedule["days"]):
+            shifts = schedule["cells"].get((band_index, day_index), [])
+            pills = []
+            for shift in shifts:
+                pills.append(
+                    '<a class="pill pill-{tone}" href="#shift-{id}" title="{name}">'
+                    "{short}<span>{count} staff</span></a>".format(
+                        tone=band["tone"], id=shift["id"], name=esc(shift["name"]),
+                        short=esc(shift["short_name"]), count=shift["staff_count"]))
+            if not pills:
+                pills.append('<span class="pill pill-grey">No shift</span>')
+            cells.append('<td class="{cls}">{content}</td>'.format(
+                cls="today" if day["is_today"] else "", content="".join(pills)))
+        rows.append("<tr>{}</tr>".format("".join(cells)))
 
     return """
-<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
-  <div>
-    <h1 class="h3 mb-1">{name}</h1>
-    <p class="text-body-secondary mb-0">{title}{phone}</p>
-  </div>
-  <div class="d-flex gap-2">
-    <a class="btn btn-outline-secondary btn-sm" href="/supervisor/staff">Back to staff</a>
-    <a class="btn btn-primary btn-sm" href="/supervisor/staff/{id}/edit">Edit</a>
-  </div>
-</div>
-
-<div class="row g-4">
-  <div class="col-lg-4">
-    <div class="card mb-4">
-      <div class="card-header bg-white section-title">Availability</div>
-      <div class="card-body">
-        <p class="mb-2">{duty}</p>
-        <dl class="row small mb-0">
-          <dt class="col-5">Current shift</dt><dd class="col-7">{shift}</dd>
-          <dt class="col-5">Shift started</dt><dd class="col-7">{started}</dd>
-          <dt class="col-5">Last break</dt><dd class="col-7">{last_break}</dd>
-          <dt class="col-5">Skills</dt><dd class="col-7">{skill_badges}</dd>
-        </dl>
-        <div class="d-flex gap-2 mt-3">
-          <form method="post" action="/supervisor/staff/{id}/toggle">
-            <input type="hidden" name="field" value="on_duty">
-            <button class="btn btn-sm btn-outline-secondary">{duty_action}</button>
-          </form>
-          {end_break}
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="col-lg-4">
-    <div class="card mb-4">
-      <div class="card-header bg-white d-flex justify-content-between align-items-center">
-        <span class="section-title">Fatigue risk</span>{fatigue_badge}
-      </div>
-      <div class="card-body">
-        {bars}
-        <div class="small text-body-secondary mt-3"><i class="bi bi-info-circle"></i> {note}</div>
-      </div>
-    </div>
-  </div>
-
-  <div class="col-lg-4">
-    <div class="card">
-      <div class="card-header bg-white section-title">Current tasks</div>
-      <ul class="list-group list-group-flush">{task_items}</ul>
-    </div>
-  </div>
-</div>""".format(
-        name=esc(staff["full_name"]),
-        title=esc(staff["job_title"]),
-        phone=" &middot; {}".format(esc(staff["phone"])) if staff["phone"] else "",
-        id=staff["id"],
-        duty=duty_badges(staff),
-        shift=(
-            '{}<div class="text-body-secondary">{}-{}</div>'.format(
-                esc(shift["name"]), fmt(shift["start"]), fmt(shift["end"]))
-            if shift else "Not on a shift today"
-        ),
-        started=fmt(staff["shift_started_at"]) if staff["shift_started_at"] else "-",
-        last_break=fmt(staff["last_break_at"]) if staff["last_break_at"] else "Not recorded",
-        skill_badges="".join(
-            '<span class="badge bg-light text-dark border me-1 mb-1">{}</span>'.format(esc(s["name"]))
-            for s in skills
-        ) or '<span class="text-body-secondary">None</span>',
-        duty_action="Set off duty" if staff["on_duty"] else "Set on duty",
-        end_break=(
-            '<form method="post" action="/supervisor/staff/{}/end-break">'
-            '<button class="btn btn-sm btn-info">End break</button></form>'.format(staff["id"])
-            if staff["on_break"] else ""
-        ),
-        fatigue_badge=fatigue_badge(picture),
-        bars=fatigue_bars(picture),
-        note=esc(picture["note"]),
-        task_items=task_items,
-    )
+    <div class="week-wrap">
+      <table class="week">
+        <thead><tr>{header}</tr></thead>
+        <tbody>{rows}</tbody>
+      </table>
+    </div>""".format(header="".join(header), rows="".join(rows))
 
 
-def shifts_body(shifts, staff_members, now, default_date):
+def shifts(shifts, staff_members, now, default_date, schedule):
     blocks = []
     for shift in shifts:
         running = shift["start"] <= now.strftime("%Y-%m-%d %H:%M:%S") <= shift["end"]
         members = "".join(
-            """
-            <span class="badge bg-white text-dark border me-2 mb-2 py-2 px-3">
-              {name}
-              <form method="post" action="/supervisor/shifts/{shift_id}/remove/{staff_id}" class="d-inline">
-                <button class="btn btn-sm btn-link text-danger p-0 ms-1" title="Remove from shift">&times;</button>
-              </form>
-            </span>""".format(
+            '<span class="badge badge-grey" style="padding:6px 10px">{name}'
+            '<form method="post" action="/supervisor/shifts/{shift_id}/remove/{staff_id}" '
+            'style="display:inline;margin-left:6px">'
+            '<button class="btn btn-ghost btn-sm" style="padding:0 2px" title="Remove">×'
+            "</button></form></span> ".format(
                 name=esc(member["full_name"]), shift_id=shift["id"], staff_id=member["id"]
             )
             for member in shift["members"]
-        ) or '<span class="small text-body-secondary">Nobody assigned yet.</span>'
+        ) or '<span class="sub">Nobody assigned yet.</span>'
 
         options = "".join(
             '<option value="{id}">{name}{suffix}</option>'.format(
@@ -495,600 +447,710 @@ def shifts_body(shifts, staff_members, now, default_date):
             )
             for staff in staff_members
         )
-
-        blocks.append(
-            """
-        <div class="border rounded p-3 mb-3 {running_class}">
-          <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
-            <div>
-              <div class="fw-semibold">{name} {running_badge}</div>
-              <div class="small text-body-secondary">{start} &rarr; {end}</div>
+        blocks.append("""
+        <div class="card" id="shift-{id}" style="box-shadow:none;margin-bottom:14px;{style}">
+          <div class="card-body">
+            <div style="display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap">
+              <div>
+                <div style="font-weight:600;display:flex;gap:8px;align-items:center">
+                  {name} {running_badge}
+                </div>
+                <div class="sub">{start} → {end}</div>
+              </div>
+              <form method="post" action="/supervisor/shifts/{id}/assign"
+                    style="display:flex;gap:8px;align-items:start">
+                <select class="input" name="staff_id" required style="width:auto">
+                  <option value="">Assign staff…</option>{options}
+                </select>
+                <button class="btn btn-primary btn-sm">Add</button>
+              </form>
             </div>
-            <form method="post" action="/supervisor/shifts/{id}/assign" class="d-flex gap-2">
-              <select class="form-select form-select-sm" name="staff_id" required>
-                <option value="">Assign staff&hellip;</option>{options}
-              </select>
-              <button class="btn btn-sm btn-primary text-nowrap">Add</button>
-            </form>
+            <div style="margin-top:14px">{members}</div>
           </div>
-          <div class="mt-3">{members}</div>
         </div>""".format(
-                running_class="border-primary bg-primary-subtle" if running else "",
-                name=esc(shift["name"]),
-                running_badge='<span class="badge bg-primary ms-1">Running now</span>' if running else "",
-                start=fmt(shift["start"], "%a %d %b %H:%M"),
-                end=fmt(shift["end"]),
-                id=shift["id"],
-                options=options,
-                members=members,
-            )
-        )
-    shift_blocks = "".join(blocks) or '<p class="text-body-secondary small mb-0">No shifts recorded for today. Create one on the right.</p>'
+            style="border-color:var(--primary);background:var(--primary-light)" if running else "",
+            name=esc(shift["name"]),
+            running_badge=badge("Running now", "blue", dot=True) if running else "",
+            start=fmt(shift["start"], "%a %d %b %H:%M"), end=fmt(shift["end"]),
+            id=shift["id"], options=options, members=members,
+        ))
 
-    on_duty_rows = "".join(
-        """
-            <tr>
-              <td>{name}</td>
-              <td class="small">{shift}</td>
-              <td>{duty}</td>
-            </tr>""".format(
-            name=esc(staff["full_name"]),
-            shift=esc(staff["shift_name"]) if staff["shift_name"] else "",
-            duty=duty_badges(staff),
-        )
+    on_duty_rows = [
+        ["<td>{}</td>".format(esc(staff["full_name"])),
+         '<td class="sub">{}</td>'.format(esc(staff["shift_name"] or "\u2014")),
+         "<td>{}</td>".format(availability_badges(staff))]
         for staff in staff_members if staff["on_duty"]
-    ) or '<tr><td colspan="3" class="small text-body-secondary">Nobody is on duty.</td></tr>'
+    ]
 
-    return """
-<div class="d-flex justify-content-between align-items-end mb-3 flex-wrap gap-2">
-  <div>
-    <h1 class="h3 mb-1">Shift management</h1>
-    <p class="text-body-secondary small mb-0">Today is {today}. Shifts overlapping today are listed below.</p>
-  </div>
-</div>
+    toolbar = """
+      <div class="toolbar">
+        <a class="chip-btn" href="{prev}">‹ Previous</a>
+        <a class="chip-btn" href="{today}">Today</a>
+        <span class="chip-btn" style="background:var(--bg)">{range_label}</span>
+        <a class="chip-btn" href="{next_url}">Next ›</a>
+        <span class="spacer"></span>
+        <span class="seg">
+          <a class="{day_active}" href="{day_url}">Day</a>
+          <a class="{week_active}" href="{week_url}">Week</a>
+        </span>
+      </div>""".format(
+        prev=schedule["prev_url"], today=schedule["today_url"], next_url=schedule["next_url"],
+        range_label=esc(schedule["label"]),
+        day_active="active" if schedule["view"] == "day" else "",
+        week_active="active" if schedule["view"] == "week" else "",
+        day_url=schedule["day_url"], week_url=schedule["week_url"])
 
-<div class="row g-4">
-  <div class="col-xl-8">
-    <div class="card">
-      <div class="card-header bg-white section-title">Today's shifts</div>
-      <div class="card-body">{shift_blocks}</div>
-    </div>
-
-    <div class="card mt-4">
-      <div class="card-header bg-white section-title">Who is on duty now</div>
-      <div class="table-responsive">
-        <table class="table table-sm mb-0 align-middle">
-          <thead class="table-light"><tr><th>Staff</th><th>Shift</th><th>Status</th></tr></thead>
-          <tbody>{on_duty_rows}</tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-
-  <div class="col-xl-4">
-    <div class="card">
-      <div class="card-header bg-white section-title">Create a shift</div>
-      <div class="card-body">
-        <form method="post" action="/supervisor/shifts">
-          <div class="mb-3">
-            <label class="form-label" for="name">Shift name</label>
-            <input class="form-control" id="name" name="name" placeholder="Evening (15:00-23:00)" required>
-          </div>
-          <div class="mb-3">
-            <label class="form-label" for="start">Start</label>
-            <input class="form-control" id="start" name="start" type="datetime-local" value="{date}T15:00" required>
-          </div>
-          <div class="mb-3">
-            <label class="form-label" for="end">End</label>
-            <input class="form-control" id="end" name="end" type="datetime-local" value="{date}T23:00" required>
-          </div>
-          <button class="btn btn-primary w-100">Create shift</button>
-        </form>
-      </div>
-    </div>
-  </div>
-</div>""".format(
-        today=now.strftime("%A %d %B %Y"),
-        shift_blocks=shift_blocks,
-        on_duty_rows=on_duty_rows,
-        date=default_date,
+    body = page_head(
+        "Shift management",
+        "Today is {}. Create shifts, assign staff, and see the period at a glance.".format(
+            now.strftime("%A %d %B %Y")),
+        button("Create a shift", "#create-shift", "primary", "plus"),
     )
+    body += card("Shift schedule", toolbar + schedule_grid(schedule, now))
+    body += """
+    <div class="grid grid-2-1">
+      <div>
+        {list_card}
+        {duty_card}
+      </div>
+      {create_card}
+    </div>""".format(
+        list_card=card("Shifts in this period", "".join(blocks) or empty_state(
+            "No shifts in this period", "Create a shift on the right, or move to another week.",
+            "calendar")),
+        duty_card=card("Who is on duty now",
+                       table(["Staff", "Shift", "Status"], on_duty_rows,
+                             "Nobody is on duty", "Set a staff member on duty to see them here.",
+                             "users")),
+        create_card=card("Create a shift", """
+          <form method="post" action="/supervisor/shifts" id="create-shift">
+            <div class="field" style="margin-bottom:14px">
+              <label class="lbl" for="name">Shift name</label>
+              <input class="input" id="name" name="name" placeholder="Evening (15:00-23:00)" required>
+            </div>
+            <div class="field" style="margin-bottom:14px">
+              <label class="lbl" for="start">Start</label>
+              <input class="input" id="start" name="start" type="datetime-local"
+                     value="{date}T15:00" required>
+            </div>
+            <div class="field" style="margin-bottom:16px">
+              <label class="lbl" for="end">End</label>
+              <input class="input" id="end" name="end" type="datetime-local"
+                     value="{date}T23:00" required>
+            </div>
+            <button class="btn btn-primary btn-block">Create shift</button>
+          </form>""".format(date=default_date)),
+    )
+    return body
 
 
-def tasks_body(tasks, counts, active_status, total):
-    rows = "".join(
-        """
-        <tr>
-          <td class="text-body-secondary small">{id}</td>
-          <td>
-            <a class="fw-semibold text-decoration-none" href="/supervisor/tasks/{id}">{title}</a>
-            <div class="small text-body-secondary text-truncate" style="max-width: 420px">{description}</div>
-          </td>
-          <td>{priority}</td>
-          <td class="small">{skill}</td>
-          <td class="text-center">{points}</td>
-          <td>{status}</td>
-          <td class="small">{assignee}</td>
-          <td class="text-end text-nowrap">{actions}
-            <a class="btn btn-sm btn-outline-secondary" href="/supervisor/tasks/{id}">Open</a>
-          </td>
-        </tr>""".format(
-            id=task["id"],
-            title=esc(task["title"]),
-            description=esc(task["description"] or ""),
-            priority=priority_badge(task),
-            skill=esc(task["skill_name"]),
-            points=task["workload_points"],
-            status=status_badge(task),
-            assignee=esc(task["assignee"]) if task["assignee"] else "&mdash;",
-            actions=(
-                '<a class="btn btn-sm btn-outline-primary" href="/supervisor/tasks/{}/recommend">{}</a>'
-                .format(task["id"], "Recommend" if task["status"] == "Pending" else "Reassign")
-                if task["status"] in ("Pending", "Assigned") else ""
-            ),
-        )
-        for task in tasks
-    ) or '<tr><td colspan="8" class="text-body-secondary small">No tasks with this status.</td></tr>'
+# ---------------------------------------------------------------------------
+# tasks
+# ---------------------------------------------------------------------------
+def tasks(task_rows, counts, active_status, total):
+    rows = [
+        [
+            '<td><a href="/supervisor/tasks/{id}">{title}</a><div class="sub">{desc}</div></td>'.format(
+                id=task["id"], title=esc(task["title"]),
+                desc=esc((task["description"] or "")[:90])),
+            "<td>{}</td>".format(priority_badge(task["priority"])),
+            "<td>{}</td>".format(workload_badge(task["workload_level"])),
+            '<td class="num">{}</td>'.format(task["workload_points"]),
+            '<td class="sub">{}</td>'.format(esc(task["skill_name"])),
+            "<td>{}</td>".format(status_badge(task["status"])),
+            '<td class="sub">{}</td>'.format(esc(task["assignee"]) if task["assignee"] else "—"),
+            '<td><div class="row-actions">{actions}</div></td>'.format(
+                actions=(
+                    '<a class="btn btn-primary btn-sm" href="/supervisor/tasks/{}/assign">'
+                    "{}</a>".format(task["id"],
+                                    "Recommend" if task["status"] == "Pending" else "Reassign")
+                    if task["status"] in ("Pending", "Assigned") else
+                    '<a class="btn btn-secondary btn-sm" href="/supervisor/tasks/{}">Open</a>'
+                    .format(task["id"])
+                )),
+        ]
+        for task in task_rows
+    ]
 
-    tabs = ['<li class="nav-item"><a class="nav-link {c}" href="/supervisor/tasks">All '
-            '<span class="badge bg-light text-dark">{n}</span></a></li>'.format(
-                c="" if active_status else "active", n=total)]
+    tabs = ['<a class="tab {c}" href="/supervisor/tasks">All <strong>{n}</strong></a>'.format(
+        c="" if active_status else "active", n=total)]
     for status in ("Pending", "Assigned", "In Progress", "Completed", "Cancelled"):
-        tabs.append(
-            '<li class="nav-item"><a class="nav-link {c}" href="/supervisor/tasks?status={s}">{s} '
-            '<span class="badge bg-light text-dark">{n}</span></a></li>'.format(
-                c="active" if active_status == status else "", s=status, n=counts[status]
-            )
-        )
+        tabs.append('<a class="tab {c}" href="/supervisor/tasks?status={s}">{s} '
+                    "<strong>{n}</strong></a>".format(
+                        c="active" if active_status == status else "", s=status,
+                        n=counts[status]))
 
-    return """
-<div class="d-flex justify-content-between align-items-end mb-3 flex-wrap gap-2">
-  <div>
-    <h1 class="h3 mb-1">Task management</h1>
-    <p class="text-body-secondary small mb-0">{total} tasks in the department. Every task needs a priority and a required skill (BR-04).</p>
-  </div>
-  <a class="btn btn-primary" href="/supervisor/tasks/new"><i class="bi bi-plus-lg"></i> New task</a>
-</div>
-
-<ul class="nav nav-pills mb-3 gap-1">{tabs}</ul>
-
-<div class="card">
-  <div class="table-responsive">
-    <table class="table table-hover align-middle mb-0">
-      <thead class="table-light">
-        <tr><th>#</th><th>Task</th><th>Priority</th><th>Required skill</th>
-          <th class="text-center">Points</th><th>Status</th><th>Assigned to</th><th class="text-end">Actions</th></tr>
-      </thead>
-      <tbody>{rows}</tbody>
-    </table>
-  </div>
-</div>""".format(total=total, tabs="".join(tabs), rows=rows)
+    body = page_head(
+        "Task management",
+        "{} tasks in the department. Priority is urgency; workload level drives the points.".format(
+            total),
+        button("New task", "/supervisor/tasks/new", "primary", "plus"),
+    )
+    body += '<div class="tabs">{}</div>'.format("".join(tabs))
+    body += card("Tasks", table(
+        ["Task", "Priority", "Workload", "Points", "Required skill", "Status", "Assigned to", ""],
+        rows, "No tasks with this status", "Create a task to get started.", "tasks"))
+    return body
 
 
-def task_form_body(skills, priorities, defaults, values):
+def task_form(skills, priorities, workload_levels, points_map, values):
     values = values or {}
-    title = values.get("title", "")
-    description = values.get("description", "")
-    options = "".join(
-        '<option value="{p}" {sel}>{p} ({d} pts)</option>'.format(
-            p=p, d=defaults[p], sel="selected" if values.get("priority") == p else ""
-        )
+    priority_options = "".join(
+        '<option value="{p}" {sel}>{p}</option>'.format(
+            p=p, sel="selected" if values.get("priority") == p else "")
         for p in priorities
+    )
+    level_options = "".join(
+        '<option value="{l}" {sel}>{l} ({pts} points)</option>'.format(
+            l=level, pts=points_map[level],
+            sel="selected" if values.get("workload_level") == level else "")
+        for level in workload_levels
     )
     skill_options = "".join(
         '<option value="{id}" {sel}>{name}</option>'.format(
             id=skill["id"], name=esc(skill["name"]),
-            sel="selected" if str(values.get("required_skill_id", "")) == str(skill["id"]) else "",
-        )
+            sel="selected" if str(values.get("required_skill_id", "")) == str(skill["id"]) else "")
         for skill in skills
     )
-    return """
-<div class="row justify-content-center">
-  <div class="col-xl-8">
-    <div class="card">
-      <div class="card-header bg-white section-title">Create a task</div>
-      <div class="card-body">
-        <form method="post" action="/supervisor/tasks/new">
-          <div class="mb-3">
-            <label class="form-label" for="title">Title</label>
-            <input class="form-control" id="title" name="title" required value="{title}">
+    body = page_head("Create a task", "The task is created as Pending and needs supervisor approval.")
+    body += card("Task details", """
+      <form method="post" action="/supervisor/tasks/new">
+        <div class="form-grid">
+          <div class="field full">
+            <label class="lbl" for="title">Title</label>
+            <input class="input" id="title" name="title" required value="{title}">
           </div>
-          <div class="mb-3">
-            <label class="form-label" for="description">Description</label>
-            <textarea class="form-control" id="description" name="description" rows="3">{description}</textarea>
+          <div class="field full">
+            <label class="lbl" for="description">Description</label>
+            <textarea class="input" id="description" name="description" rows="3">{desc}</textarea>
           </div>
-          <div class="row g-3">
-            <div class="col-md-4">
-              <label class="form-label" for="priority">Priority</label>
-              <select class="form-select" id="priority" name="priority" required>{options}</select>
-            </div>
-            <div class="col-md-4">
-              <label class="form-label" for="required_skill_id">Required skill</label>
-              <select class="form-select" id="required_skill_id" name="required_skill_id" required>
-                <option value="">Choose a skill&hellip;</option>{skill_options}
-              </select>
-            </div>
-            <div class="col-md-4">
-              <label class="form-label" for="workload_points">Workload points</label>
-              <input class="form-control" id="workload_points" name="workload_points" type="number" min="1" max="20" placeholder="Default by priority">
-              <div class="form-text">Leave empty to use the priority default (Low 1, Medium 2, High 3, Critical 5).</div>
-            </div>
+          <div class="field">
+            <label class="lbl" for="priority">Priority</label>
+            <select class="input" id="priority" name="priority" required>{priority_options}</select>
+            <div class="help">Urgency of the task: Low, Medium, High, Critical.</div>
           </div>
-          <div class="alert alert-info small mt-4 mb-0">
-            The task is created as <strong>Pending</strong>. CareShift never assigns automatically: you review the
-            recommendation, then approve, choose another eligible nurse, or reject (BR-08).
+          <div class="field">
+            <label class="lbl" for="workload_level">Workload level</label>
+            <select class="input" id="workload_level" name="workload_level" required>{level_options}</select>
+            <div class="help">How much capacity the task consumes. Points: Low 1, Medium 3, High 5.</div>
           </div>
-          <div class="mt-4 d-flex gap-2">
-            <button class="btn btn-primary">Create task</button>
-            <a class="btn btn-outline-secondary" href="/supervisor/tasks">Cancel</a>
+          <div class="field">
+            <label class="lbl" for="required_skill_id">Required skill</label>
+            <select class="input" id="required_skill_id" name="required_skill_id" required>
+              <option value="">Choose a skill…</option>{skill_options}
+            </select>
           </div>
-        </form>
-      </div>
-    </div>
-  </div>
-</div>""".format(title=esc(title), description=esc(description), options=options,
-                 skill_options=skill_options)
+        </div>
+        <div class="alert alert-info" style="margin-top:18px">
+          Nothing is assigned automatically. You review the ranked recommendation, then confirm
+          the assignment (BR-08).
+        </div>
+        <div style="display:flex;gap:10px">
+          <button class="btn btn-primary">Create task</button>
+          <a class="btn btn-secondary" href="/supervisor/tasks">Cancel</a>
+        </div>
+      </form>""".format(
+        title=esc(values.get("title", "")), desc=esc(values.get("description", "")),
+        priority_options=priority_options, level_options=level_options,
+        skill_options=skill_options,
+    ))
+    return body
 
 
-def task_detail_body(task, history, assignee, statuses):
-    history_rows = "".join(
-        """
-            <tr>
-              <td class="small">{when}</td>
-              <td>{name}</td>
-              <td class="small">{by}</td>
-              <td>{state}</td>
-            </tr>""".format(
-            when=fmt(row["assigned_at"], "%d %b %H:%M"),
-            name=esc(row["staff_name"]),
-            by=esc(row["assigned_by_name"] or "system"),
-            state=('<span class="badge bg-primary">Current</span>' if row["active"]
-                   else '<span class="badge bg-light text-dark border">Replaced</span>'),
-        )
+def task_detail(task, history, assignee, skill, statuses):
+    history_rows = [
+        [
+            '<td class="sub">{}</td>'.format(fmt(row["assigned_at"], "%d %b %Y %H:%M")),
+            "<td>{}</td>".format(esc(row["staff_name"])),
+            '<td class="sub">{}</td>'.format(esc(row["assigned_by_name"] or "system")),
+            "<td>{}</td>".format(
+                badge("Current", "blue") if row["active"] else badge("Replaced", "grey")),
+            '<td class="sub">{}</td>'.format(esc(row["override_justification"] or "—")),
+        ]
         for row in history
-    ) or '<tr><td colspan="4" class="small text-body-secondary">No assignment has been approved yet.</td></tr>'
-
+    ]
     status_options = "".join(
         '<option value="{s}" {sel}>{s}</option>'.format(
-            s=status, sel="selected" if status == task["status"] else ""
-        )
+            s=status, sel="selected" if status == task["status"] else "")
         for status in statuses
     )
-
-    return """
-<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
-  <div>
-    <h1 class="h3 mb-1">{title}</h1>
-    <p class="mb-0">{priority} {status}
-      <span class="text-body-secondary small ms-2">Created {created}</span></p>
-  </div>
-  <div class="d-flex gap-2">
-    <a class="btn btn-outline-secondary btn-sm" href="/supervisor/tasks">Back to tasks</a>
-    {recommend_button}
-  </div>
-</div>
-
-<div class="row g-4">
-  <div class="col-lg-8">
-    <div class="card mb-4">
-      <div class="card-header bg-white section-title">Task details</div>
-      <div class="card-body">
-        <p>{description}</p>
-        <dl class="row small mb-0">
-          <dt class="col-sm-3">Required skill</dt><dd class="col-sm-9">{skill}</dd>
-          <dt class="col-sm-3">Workload points</dt><dd class="col-sm-9">{points}</dd>
-          <dt class="col-sm-3">Assigned to</dt><dd class="col-sm-9">{assignee}</dd>
-          <dt class="col-sm-3">Last update</dt><dd class="col-sm-9">{updated}</dd>
-        </dl>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-header bg-white section-title">Assignment history</div>
-      <div class="table-responsive">
-        <table class="table table-sm mb-0">
-          <thead class="table-light"><tr><th>When</th><th>Staff</th><th>Approved by</th><th>State</th></tr></thead>
-          <tbody>{history_rows}</tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-
-  <div class="col-lg-4">
-    <div class="card">
-      <div class="card-header bg-white section-title">Supervisor actions</div>
-      <div class="card-body">
-        <form method="post" action="/supervisor/tasks/{id}/status">
-          <label class="form-label small" for="status">Set task status</label>
-          <div class="d-flex gap-2">
-            <select class="form-select form-select-sm" id="status" name="status">{status_options}</select>
-            <button class="btn btn-sm btn-primary">Update</button>
-          </div>
-          <div class="form-text">Changing the status recalculates workload and fatigue for the assigned nurse (BR-12).</div>
-        </form>
-        <hr>
-        <p class="small text-body-secondary mb-0">Only supervisors create tasks and approve assignments (BR-03). Staff can move their own tasks to In Progress or Completed (BR-10).</p>
-      </div>
-    </div>
-  </div>
-</div>""".format(
-        title=esc(task["title"]),
-        priority=priority_badge(task),
-        status=status_badge(task),
-        created=fmt(task["created_at"], "%d %b %Y %H:%M"),
-        recommend_button=(
-            '<a class="btn btn-primary btn-sm" href="/supervisor/tasks/{}/recommend">'
-            '<i class="bi bi-magic"></i> {}</a>'.format(
-                task["id"], "Get recommendation" if task["status"] == "Pending"
-                else "Reassign with recommendation")
-            if task["status"] in ("Pending", "Assigned") else ""
-        ),
-        description=esc(task["description"] or "No description was recorded for this task."),
-        skill=esc(task["skill_name"]),
-        points=task["workload_points"],
-        assignee=(
-            '{} <span class="text-body-secondary">({})</span>'.format(
-                esc(assignee["full_name"]), esc(assignee["job_title"]))
-            if assignee else
-            '<span class="text-body-secondary">Nobody yet &mdash; the task is unassigned.</span>'
-        ),
-        updated=fmt(task["updated_at"], "%d %b %Y %H:%M"),
-        history_rows=history_rows,
-        id=task["id"],
-        status_options=status_options,
+    body = page_head(
+        task["title"],
+        "Created {}".format(fmt(task["created_at"], "%d %b %Y %H:%M")),
+        button("Back to tasks", "/supervisor/tasks", "secondary", "arrow-left")
+        + (button("Recommend staff", "/supervisor/tasks/{}/assign".format(task["id"]),
+                  "primary", "assign")
+           if task["status"] in ("Pending", "Assigned") else ""),
     )
+    body += """
+    <div class="grid grid-2-1">
+      <div>
+        {info}
+        {history}
+      </div>
+      {actions}
+    </div>""".format(
+        info=card("Task details", """
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+            {priority}{workload}{status}
+          </div>
+          <p style="margin-bottom:16px">{description}</p>
+          <dl class="kv">
+            <dt>Required skill</dt><dd>{skill}</dd>
+            <dt>Workload points</dt><dd>{points}</dd>
+            <dt>Assigned to</dt><dd>{assignee}</dd>
+          </dl>""".format(
+            priority=priority_badge(task["priority"]),
+            workload=workload_badge(task["workload_level"]),
+            status=status_badge(task["status"]),
+            description=esc(task["description"] or "No description recorded."),
+            skill=esc(skill["name"]) if skill else "—",
+            points=task["workload_points"],
+            assignee=esc(assignee["full_name"]) if assignee else
+            '<span class="sub">Unassigned</span>',
+        )),
+        history=card("Assignment history",
+                     table(["When", "Staff", "Approved by", "State", "Override justification"],
+                           history_rows, "No assignments yet",
+                           "Approve a recommendation to create the first one.", "assign")),
+        actions=card("Update status", """
+          <form method="post" action="/supervisor/tasks/{id}/status">
+            <div class="field" style="margin-bottom:14px">
+              <label class="lbl" for="status">Task status</label>
+              <select class="input" id="status" name="status">{options}</select>
+            </div>
+            <button class="btn btn-primary btn-block">Update status</button>
+          </form>
+          <div class="help" style="margin-top:12px">
+            A status change recalculates workload and FRI for the assigned nurse (BR-12).
+          </div>""".format(id=task["id"], options=status_options)),
+    )
+    return body
 
 
-def recommend_body(task, result, skill, note):
-    if result["warning"]:
-        top_block = """
-<div class="alert alert-warning">
-  <h2 class="h6 alert-heading"><i class="bi bi-exclamation-triangle"></i> No eligible staff member (BR-09)</h2>
-  <p class="mb-0">{warning}</p>
-</div>""".format(warning=esc(result["warning"]))
-    else:
-        top = result["top"]
-        reasons = "".join("<li>{}</li>".format(esc(r)) for r in result["reasons"])
-        top_block = """
-<div class="card mb-4 border-success">
-  <div class="card-header bg-white d-flex justify-content-between align-items-center">
-    <span class="section-title"><i class="bi bi-star-fill text-warning"></i> Recommended: {name}</span>
-    {fatigue}
-  </div>
-  <div class="card-body">
-    <div class="row g-3 mb-3">
-      <div class="col-md-3"><div class="small text-body-secondary">Fatigue risk index</div>
-        <div class="fs-5 fw-semibold">{index:.0f}/100 <span class="badge bg-{css}">{level}</span></div></div>
-      <div class="col-md-3"><div class="small text-body-secondary">Active workload</div>
-        <div class="fs-5 fw-semibold">{points} pts</div></div>
-      <div class="col-md-3"><div class="small text-body-secondary">Active tasks</div>
-        <div class="fs-5 fw-semibold">{tasks}</div></div>
-      <div class="col-md-3"><div class="small text-body-secondary">Job title</div>
-        <div class="fs-5 fw-semibold">{title}</div></div>
-    </div>
+# ---------------------------------------------------------------------------
+# assignment (recommendation) page
+# ---------------------------------------------------------------------------
+def assignment(task, result, skill, confirmation=None, values=None):
+    values = values or {}
+    selected_id = values.get("staff_id")
+    justification = values.get("override_justification", "")
 
-    <h2 class="h6">Why this candidate</h2>
-    <ul class="reason-list small mb-4">{reasons}</ul>
-
-    <div class="d-flex gap-2 flex-wrap">
-      <form method="post" action="/supervisor/tasks/{task_id}/assign">
-        <input type="hidden" name="staff_id" value="{staff_id}">
-        <button class="btn btn-success"><i class="bi bi-check2-circle"></i> Approve assignment to {name}</button>
-      </form>
-      <form method="post" action="/supervisor/tasks/{task_id}/reject" class="d-flex gap-2">
-        <input class="form-control form-control-sm" name="reason" placeholder="Reason for rejecting">
-        <button class="btn btn-outline-danger text-nowrap">Reject recommendation</button>
-      </form>
-    </div>
-    <p class="small text-body-secondary mt-3 mb-0">Nothing is assigned until you approve (BR-08).</p>
-  </div>
-</div>""".format(
-            name=esc(top["staff"]["full_name"]),
-            fatigue=fatigue_badge(top["fatigue"]),
-            index=top["fatigue"]["index"],
-            css=top["fatigue"]["level_css"],
-            level=esc(top["fatigue"]["level"]),
-            points=top["workload_points"],
-            tasks=top["active_task_count"],
-            title=esc(top["staff"]["job_title"]),
+    candidate_cards = []
+    for candidate in result["candidates"]:
+        staff = candidate["staff"]
+        picture = candidate["fatigue"]
+        is_top = candidate["rank"] == 1
+        reasons = "".join("<li>{}</li>".format(esc(r)) for r in candidate["reasons"])
+        candidate_cards.append("""
+        <label class="card" style="display:block;cursor:pointer;box-shadow:none;
+               {border}">
+          <div class="card-body">
+            <div style="display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap">
+              <div style="display:flex;gap:12px;align-items:start">
+                <input type="radio" name="staff_id" value="{id}" {checked}
+                       style="margin-top:4px;accent-color:var(--primary)">
+                <div>
+                  <div style="font-weight:600;display:flex;gap:8px;align-items:center">
+                    #{rank} {name}
+                    {top_badge}
+                  </div>
+                  <div class="sub">{title}</div>
+                  <ul class="help" style="margin:8px 0 0;padding-left:16px">{reasons}</ul>
+                </div>
+              </div>
+              <div style="display:flex;gap:18px;text-align:center;flex-wrap:wrap">
+                <div><div class="sub">FRI</div><div style="font-weight:700">{fri:.0f}</div>
+                  {risk}</div>
+                <div><div class="sub">Workload</div>
+                  <div style="font-weight:700">{points} pts</div></div>
+                <div><div class="sub">Active tasks</div>
+                  <div style="font-weight:700">{tasks}</div></div>
+                <div><div class="sub">Shift</div>
+                  <div style="font-weight:600;font-size:12px">{shift}</div></div>
+              </div>
+            </div>
+          </div>
+        </label>""".format(
+            border="border-color:var(--primary)" if is_top else "",
+            id=staff["id"],
+            checked="checked" if (selected_id and str(selected_id) == str(staff["id"]))
+            or (not selected_id and is_top) else "",
+            rank=candidate["rank"],
+            name=esc(staff["full_name"]),
+            top_badge=badge("Recommended", "blue") if is_top else "",
+            title=esc(staff["job_title"]),
             reasons=reasons,
-            task_id=task["id"],
-            staff_id=top["staff"]["id"],
-        )
+            fri=picture["index"],
+            risk=risk_badge(picture["level"]),
+            points=candidate["workload_points"],
+            tasks=candidate["active_task_count"],
+            shift=esc(candidate["shift"]["name"]) if candidate["shift"] else "—",
+        ))
 
-    candidate_rows = "".join(
-        """
-        <tr class="{row_class}">
-          <td>{n}</td>
-          <td><span class="fw-semibold">{name}</span><div class="small text-body-secondary">{title}</div></td>
-          <td>{fatigue}</td>
-          <td class="text-center">{points}</td>
-          <td class="text-center">{tasks}</td>
-          <td class="small">{skill}</td>
-          <td class="text-end">
-            <form method="post" action="/supervisor/tasks/{task_id}/assign">
-              <input type="hidden" name="staff_id" value="{staff_id}">
-              <button class="btn btn-sm btn-outline-primary">Assign</button>
-            </form>
-          </td>
-        </tr>""".format(
-            row_class=("table-success" if result["top"] and
-                       c["staff"]["id"] == result["top"]["staff"]["id"] else ""),
-            n=index,
-            name=esc(c["staff"]["full_name"]),
-            title=esc(c["staff"]["job_title"]),
-            fatigue=fatigue_badge(c["fatigue"]),
-            points=c["workload_points"],
-            tasks=c["active_task_count"],
-            skill=esc(skill["name"]) if skill else "",
-            task_id=task["id"],
-            staff_id=c["staff"]["id"],
-        )
-        for index, c in enumerate(result["candidates"], start=1)
-    ) or '<tr><td colspan="7" class="small text-body-secondary">No eligible candidates.</td></tr>'
-
-    excluded_rows = "".join(
-        """
-        <tr>
-          <td>{name}</td>
-          <td class="small text-body-secondary">{reasons}</td>
-          <td class="text-center">{fatigue}</td>
-        </tr>""".format(
-            name=esc(row["staff"]["full_name"]),
-            reasons=esc("; ".join(row["reasons"])),
-            fatigue=fatigue_badge(row["fatigue"]),
-        )
+    excluded_rows = [
+        ["<td>{}</td>".format(esc(row["staff"]["full_name"])),
+         '<td class="sub">{}</td>'.format(esc("; ".join(row["reasons"]))),
+         "<td>{}</td>".format(risk_badge(row["fatigue"]["level"]))]
         for row in result["excluded"]
-    ) or '<tr><td colspan="3" class="small text-body-secondary">Every staff member is eligible.</td></tr>'
+    ]
 
-    return """
-<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
-  <div>
-    <h1 class="h3 mb-1">Recommendation</h1>
-    <p class="text-body-secondary mb-0">{title} &middot; {priority} &middot; requires
-      <strong>{skill}</strong> &middot; {points} workload points</p>
-  </div>
-  <a class="btn btn-outline-secondary btn-sm" href="/supervisor/tasks/{id}">Back to task</a>
-</div>
+    warning = ""
+    if result["warning"]:
+        warning = '<div class="alert alert-danger">{}</div>'.format(esc(result["warning"]))
+    elif result["all_high_risk"]:
+        warning = (
+            '<div class="alert alert-warning"><strong>Every eligible candidate is at high '
+            "fatigue risk (FRI &ge; 70).</strong> A supervisor confirmation step is required "
+            "before this assignment can be saved.</div>"
+        )
 
-{top_block}
+    body = page_head(
+        "Assign: {}".format(task["title"]),
+        "Priority {} · workload {} ({} points) · requires {}".format(
+            task["priority"], task["workload_level"], task["workload_points"],
+            skill["name"] if skill else "n/a"),
+        button("Back to task", "/supervisor/tasks/{}".format(task["id"]),
+               "secondary", "arrow-left"),
+    )
+    body += warning
 
-<div class="card mb-4">
-  <div class="card-header bg-white section-title">Eligible candidates, ranked</div>
-  <div class="table-responsive">
-    <table class="table table-sm align-middle mb-0">
-      <thead class="table-light">
-        <tr><th>#</th><th>Staff</th><th>Fatigue risk</th><th class="text-center">Workload pts</th>
-          <th class="text-center">Active tasks</th><th>Skill</th><th class="text-end">Choose</th></tr>
-      </thead>
-      <tbody>{candidate_rows}</tbody>
-    </table>
-  </div>
-</div>
+    if confirmation is not None:
+        # Second step: explicit confirmation when every candidate is high risk.
+        body += card("Confirm high-risk assignment", """
+          <p style="margin-bottom:14px">
+            <strong>{name}</strong> has an estimated fatigue risk of <strong>{fri:.0f}/100
+            ({level})</strong>, and every other eligible candidate is also at high risk.
+            Confirm that you want to assign this task anyway.
+          </p>
+          <form method="post" action="/supervisor/tasks/{task_id}/assign">
+            <input type="hidden" name="staff_id" value="{staff_id}">
+            <input type="hidden" name="override_justification" value="{justification}">
+            <input type="hidden" name="high_risk_confirmed" value="1">
+            <div style="display:flex;gap:10px">
+              <button class="btn btn-danger">Yes, assign despite high fatigue risk</button>
+              <a class="btn btn-secondary" href="/supervisor/tasks/{task_id}/assign">Cancel</a>
+            </div>
+          </form>""".format(
+            name=esc(confirmation["staff"]["full_name"]),
+            fri=confirmation["fatigue"]["index"],
+            level=esc(confirmation["fatigue"]["level"]),
+            task_id=task["id"],
+            staff_id=confirmation["staff"]["id"],
+            justification=esc(justification),
+        ))
+        return body
 
-<div class="card">
-  <div class="card-header bg-white section-title">Not eligible, and why</div>
-  <div class="table-responsive">
-    <table class="table table-sm mb-0">
-      <thead class="table-light"><tr><th>Staff</th><th>Reason</th><th class="text-center">Fatigue risk</th></tr></thead>
-      <tbody>{excluded_rows}</tbody>
-    </table>
-  </div>
-  <div class="card-footer bg-white small text-body-secondary">
-    Eligibility: on duty, available, not on a break, holds the required skill, and below {max_tasks} active tasks (BR-05, BR-06). Ranking: lowest fatigue risk, then lowest workload points, then fewest active tasks (BR-07). {note}
-  </div>
-</div>""".format(
-        title=esc(task["title"]),
-        priority=priority_badge(task),
-        skill=esc(skill["name"]) if skill else "",
-        points=task["workload_points"],
-        id=task["id"],
-        top_block=top_block,
-        candidate_rows=candidate_rows,
-        excluded_rows=excluded_rows,
-        max_tasks=result["max_active_tasks"],
-        note=esc(note),
+    if result["candidates"]:
+        body += """
+        <div class="grid grid-2-1">
+          <div>
+            <form method="post" action="/supervisor/tasks/{task_id}/assign">
+              <div style="display:flex;flex-direction:column;gap:14px">{cards}</div>
+              <div class="card" style="margin-top:18px">
+                <div class="card-body">
+                  <div class="field">
+                    <label class="lbl" for="override_justification">
+                      Override justification (required when you do not pick the top-ranked candidate)
+                    </label>
+                    <textarea class="input" id="override_justification"
+                              name="override_justification" rows="2"
+                              placeholder="Why are you choosing someone other than the recommended candidate?">{justification}</textarea>
+                  </div>
+                  <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
+                    <button class="btn btn-primary">Confirm assignment</button>
+                  </div>
+                  <div class="help" style="margin-top:10px">
+                    Eligibility is re-checked when you confirm. Nothing is assigned until you do
+                    (BR-08).
+                  </div>
+                </div>
+              </div>
+            </form>
+          </div>
+          <div>
+            {task_card}
+            {excluded}
+          </div>
+        </div>""".format(
+            task_id=task["id"],
+            cards="".join(candidate_cards),
+            justification=esc(justification),
+            task_card=card("Task", """
+              <dl class="kv">
+                <dt>Priority</dt><dd>{priority}</dd>
+                <dt>Workload</dt><dd>{workload}</dd>
+                <dt>Required skill</dt><dd>{skill}</dd>
+                <dt>Description</dt><dd>{description}</dd>
+              </dl>""".format(
+                priority=priority_badge(task["priority"]),
+                workload=workload_badge(task["workload_level"]),
+                skill=esc(skill["name"]) if skill else "—",
+                description=esc(task["description"] or "—"),
+            )),
+            excluded=card("Not eligible, and why",
+                          table(["Staff", "Reason", "FRI"], excluded_rows,
+                                "Everyone is eligible", "", "users")),
+        )
+    else:
+        body += card("No eligible staff member", """
+          <p style="margin-bottom:16px">{message}</p>
+          <p class="help">Free up capacity, wait for a break to end, or reschedule the task.
+            This condition has been raised as an alert.</p>""".format(
+            message=esc(result["warning"] or "")))
+    body += '<form method="post" action="/supervisor/tasks/{}/reject" style="margin-top:18px">' \
+            '<div class="card"><div class="card-body">' \
+            '<div class="field"><label class="lbl" for="reason">Reject the recommendation</label>' \
+            '<input class="input" id="reason" name="reason" ' \
+            'placeholder="Reason (optional)"></div>' \
+            '<button class="btn btn-secondary" style="margin-top:12px">Reject recommendation' \
+            "</button></div></div></form>".format(task["id"])
+    return body
+
+
+def assignments_page(pending_tasks, feed):
+    pending_rows = [
+        ['<td><a href="/supervisor/tasks/{id}/assign">{title}</a></td>'.format(
+            id=task["id"], title=esc(task["title"])),
+         "<td>{}</td>".format(priority_badge(task["priority"])),
+         "<td>{}</td>".format(workload_badge(task["workload_level"])),
+         "<td>{}</td>".format(status_badge(task["status"])),
+         '<td><div class="row-actions"><a class="btn btn-primary btn-sm" '
+         'href="/supervisor/tasks/{}/assign">{}</a></div></td>'.format(
+             task["id"], "Recommend" if task["status"] == "Pending" else "Reassign")]
+        for task in pending_tasks
+    ]
+    feed_rows = [
+        ['<td class="sub">{}</td>'.format(fmt(row["assigned_at"], "%d %b %H:%M")),
+         "<td>{}</td>".format(esc(row["task_title"])),
+         "<td>{}</td>".format(esc(row["staff_name"])),
+         '<td class="sub">{}</td>'.format(esc(row["assigned_by_name"] or "system")),
+         '<td class="sub">{}</td>'.format(
+             esc(row["override_justification"] or "—"))]
+        for row in feed
+    ]
+    body = page_head("Task assignments",
+                     "Tasks waiting for a decision, and every assignment already approved.")
+    body += card("Waiting for a decision",
+                 table(["Task", "Priority", "Workload", "Status", ""], pending_rows,
+                       "Nothing waiting", "Every open task already has an owner.", "check"))
+    body += card("Recent assignments",
+                 table(["When", "Task", "Staff", "Approved by", "Override justification"],
+                       feed_rows, "No assignments yet", "", "assign"))
+    return body
+
+
+# ---------------------------------------------------------------------------
+# break management
+# ---------------------------------------------------------------------------
+def breaks_page(groups, counts):
+    def rows_for(status):
+        rows = []
+        for row in groups.get(status, []):
+            elapsed = ""
+            if row["status"] == "Active" and row["actual_start_at"]:
+                from services.breaks import elapsed_minutes
+
+                minutes = elapsed_minutes(row)
+                elapsed = "{} min".format(minutes if minutes is not None else 0)
+            actions = []
+            if row["status"] == "Pending":
+                actions.append(
+                    '<form method="post" action="/supervisor/breaks/{id}/approve">'
+                    '<button class="btn btn-success btn-sm">Approve</button></form>'.format(
+                        id=row["id"]))
+                actions.append(
+                    '<form method="post" action="/supervisor/breaks/{id}/reject">'
+                    '<button class="btn btn-secondary btn-sm">Reject</button></form>'.format(
+                        id=row["id"]))
+            elif row["status"] == "Approved":
+                actions.append(
+                    '<form method="post" action="/supervisor/breaks/{id}/start">'
+                    '<button class="btn btn-primary btn-sm">Start</button></form>'.format(
+                        id=row["id"]))
+            elif row["status"] == "Active":
+                actions.append(
+                    '<form method="post" action="/supervisor/breaks/{id}/end">'
+                    '<button class="btn btn-primary btn-sm">End</button></form>'.format(
+                        id=row["id"]))
+            rows.append([
+                "<td>{}</td>".format(
+                    '<div class="who">{}</div><div class="sub">{}</div>'.format(
+                        esc(row["staff_name"]), esc(row["job_title"] or ""))),
+                '<td class="sub">{}</td>'.format(fmt(row["created_at"], "%d %b %H:%M")),
+                '<td class="num">{} min</td>'.format(row["requested_minutes"] or 0),
+                "<td>{}</td>".format(status_badge(row["status"])),
+                '<td class="sub">{}</td>'.format(fmt(row["actual_start_at"], "%H:%M")
+                                                 if row["actual_start_at"] else "—"),
+                '<td class="sub">{}</td>'.format(fmt(row["actual_end_at"], "%H:%M")
+                                                 if row["actual_end_at"] else "—"),
+                '<td class="sub">{}</td>'.format(elapsed or "—"),
+                '<td><div class="row-actions">{}</div></td>'.format("".join(actions)),
+            ])
+        return rows
+
+    tabs = "".join(
+        '<a class="tab {c}" href="/supervisor/breaks?status={s}">{s} <strong>{n}</strong></a>'.format(
+            c="", s=status, n=counts[status])
+        for status in ("Pending", "Approved", "Active", "Completed", "Rejected")
     )
 
+    body = page_head("Break management",
+                     "The full break lifecycle. Approving a request does not change "
+                     "availability; the break becomes active when it actually starts.")
+    body += '<div class="tabs">{}</div>'.format(tabs)
+    for status in ("Pending", "Approved", "Active", "Completed", "Rejected"):
+        rows = rows_for(status)
+        if not rows and status in ("Completed", "Rejected"):
+            continue
+        body += card("{} requests".format(status),
+                     table(["Staff", "Requested", "Duration", "Status", "Started", "Ended",
+                            "Elapsed", ""], rows,
+                           "No {} requests".format(status.lower()),
+                           "Requests appear here as staff submit them.", "coffee"))
+    return body
 
-def requests_body(alerts, break_requests, assistance_requests, pending_breaks, pending_assistance):
-    alert_items = "".join(
-        """
-        <li class="list-group-item {unread_class}">
-          <div class="d-flex justify-content-between gap-3">
-            <div>
-              {type_badge} {unread_badge}
-              <div class="small mt-1">{message}</div>
-              <div class="text-body-secondary" style="font-size:.75rem">{when}</div>
-            </div>
-            {read_button}
-          </div>
-        </li>""".format(
-            unread_class="" if alert["is_read"] else "bg-warning-subtle",
-            type_badge=alert_type_badge(alert["alert_type"]),
-            unread_badge=("" if alert["is_read"] else
-                          '<span class="badge bg-danger-subtle text-danger-emphasis border '
-                          'border-danger-subtle">Unread</span>'),
-            message=esc(alert["message"]),
-            when=fmt(alert["created_at"], "%d %b %H:%M"),
-            read_button=("" if alert["is_read"] else
-                         '<form method="post" action="/supervisor/alerts/{}/read">'
-                         '<button class="btn btn-sm btn-outline-secondary text-nowrap">Mark read</button>'
-                         "</form>".format(alert["id"])),
-        )
-        for alert in alerts
-    ) or '<li class="list-group-item small text-body-secondary">No alerts yet.</li>'
 
-    def request_item(row, kind):
-        css = "warning" if row["status"] == "Pending" else (
-            "success" if row["status"] == "Approved" else "danger")
-        actions = ""
+# ---------------------------------------------------------------------------
+# assistance requests
+# ---------------------------------------------------------------------------
+def assistance_page(requests):
+    rows = []
+    for row in requests:
+        actions = []
         if row["status"] == "Pending":
-            actions = (
-                '<div class="text-nowrap">'
-                '<form method="post" action="/supervisor/requests/{k}/{id}/approve" class="d-inline">'
-                '<button class="btn btn-sm btn-success">Approve</button></form> '
-                '<form method="post" action="/supervisor/requests/{k}/{id}/reject" class="d-inline">'
-                '<button class="btn btn-sm btn-outline-danger">Reject</button></form></div>'
-            ).format(k=kind, id=row["id"])
-        return """
-        <li class="list-group-item">
-          <div class="d-flex justify-content-between gap-2">
-            <div>
-              <strong class="small">{name}</strong>
-              <span class="badge bg-{css}">{status}</span>
-              <div class="small text-body-secondary">{reason}</div>
-              <div class="text-body-secondary" style="font-size:.75rem">{when}{by}</div>
+            actions.append(
+                '<form method="post" action="/supervisor/assistance/{id}/review">'
+                '<button class="btn btn-secondary btn-sm">Review</button></form>'.format(
+                    id=row["id"]))
+        if row["status"] in ("Pending", "Under Review"):
+            actions.append(
+                '<form method="post" action="/supervisor/assistance/{id}/resolve">'
+                '<button class="btn btn-success btn-sm">Resolve</button></form>'.format(
+                    id=row["id"]))
+            actions.append(
+                '<form method="post" action="/supervisor/assistance/{id}/reject">'
+                '<button class="btn btn-secondary btn-sm">Reject</button></form>'.format(
+                    id=row["id"]))
+        rows.append([
+            '<td><div class="who">{}</div><div class="sub">{}</div></td>'.format(
+                esc(row["staff_name"]), fmt(row["created_at"], "%d %b %H:%M")),
+            '<td class="sub">{}</td>'.format(esc(row["task_title"] or "—")),
+            '<td class="sub">{}</td>'.format(esc(row["reason"] or "")),
+            "<td>{}</td>".format(badge(row["status"],
+                                       {"Pending": "orange", "Under Review": "blue",
+                                        "Resolved": "green", "Rejected": "grey"}.get(
+                                            row["status"], "grey"))),
+            '<td class="sub">{}</td>'.format(esc(row["resolution_notes"] or "—")),
+            '<td><div class="row-actions">{}</div></td>'.format("".join(actions)),
+        ])
+    body = page_head("Assistance requests",
+                     "Requests for a second pair of hands, and how each one was resolved.")
+    body += card("All requests",
+                 table(["Staff", "Related task", "Description", "Status", "Resolution", ""],
+                       rows, "No assistance requests",
+                       "Staff can request help from their dashboard.", "help"))
+    return body
+
+
+# ---------------------------------------------------------------------------
+# alerts and notifications, audit, profile
+# ---------------------------------------------------------------------------
+def alerts_page(alerts, notifications):
+    alert_rows = [
+        ['<td>{}</td>'.format(badge(alert["alert_type"], "red" if not alert["is_read"] else "grey")),
+         '<td>{}</td>'.format(esc(alert["message"])),
+         '<td class="sub">{}</td>'.format(fmt(alert["created_at"], "%d %b %H:%M")),
+         '<td><div class="row-actions">' + (
+             '<form method="post" action="/supervisor/alerts/{}/read">'
+             '<button class="btn btn-secondary btn-sm">Mark read</button></form>'.format(
+                 alert["id"]) if not alert["is_read"] else
+             '<span class="sub">Read</span>') + "</div></td>"]
+        for alert in alerts
+    ]
+    notification_rows = [
+        ['<td><div class="who">{}</div><div class="sub">{}</div></td>'.format(
+            esc(row["notification_type"]), esc(row["message"])),
+         '<td class="sub">{}</td>'.format(fmt(row["created_at"], "%d %b %H:%M")),
+         '<td>{}</td>'.format(badge("Unread", "orange") if not row["is_read"]
+                              else '<span class="sub">Read</span>')]
+        for row in notifications
+    ]
+    body = page_head(
+        "Alerts & notifications",
+        "Alerts are operational conditions the department must act on. Notifications are "
+        "messages for one user.",
+        '<form method="post" action="/supervisor/alerts/read-all">'
+        '<button class="btn btn-secondary">Mark all alerts read</button></form>',
+    )
+    body += card("Operational alerts",
+                 table(["Type", "Message", "When", ""], alert_rows,
+                       "No alerts", "The department has no open operational alerts.", "bell"))
+    body += card("My notifications",
+                 table(["Notification", "When", "State"], notification_rows,
+                       "No notifications", "Assignment and decision notices appear here.", "bell"))
+    return body
+
+
+def audit_page(entries):
+    rows = [
+        ['<td class="sub">{}</td>'.format(fmt(row["created_at"], "%d %b %Y %H:%M:%S")),
+         "<td>{}</td>".format(esc(row["actor_name"] or "system")),
+         "<td>{}</td>".format(esc(row["action"])),
+         '<td class="sub">{}</td>'.format(esc(row["entity_type"] or "—")),
+         '<td class="num">{}</td>'.format(row["entity_id"] if row["entity_id"] else "—"),
+         '<td class="sub">{}</td>'.format(esc(row["detail"] or ""))]
+        for row in entries
+    ]
+    body = page_head("Audit log", "Who did what, to which record, and when. Real actions only.")
+    body += card("Audit trail",
+                 table(["Timestamp", "User", "Action", "Entity", "ID", "Details"], rows,
+                       "No audit entries", "Actions are recorded as they happen.", "audit"))
+    return body
+
+
+def profile_page(user, staff, role_summary):
+    info = """
+      <dl class="kv">
+        <dt>Username</dt><dd>{username}</dd>
+        <dt>Role</dt><dd>{role}</dd>
+        <dt>Display name</dt><dd>{name}</dd>
+        {staff_block}
+        <dt>Account</dt><dd>{active}</dd>
+      </dl>""".format(
+        username=esc(user["username"]),
+        role=esc(user["role"]),
+        name=esc(user["display_name"]),
+        staff_block=(
+            "<dt>Staff record</dt><dd>{} · {}</dd>".format(
+                esc(staff["full_name"]), esc(staff["job_title"])) if staff else ""),
+        active=badge("Active", "green") if user["is_active"] else badge("Inactive", "grey"),
+    )
+    body = page_head("Profile / settings", role_summary)
+    body += """
+    <div class="grid grid-2-1">
+      {info}
+      {password}
+    </div>""".format(
+        info=card("My account", info),
+        password=card("Change password", """
+          <form method="post" action="/profile/password">
+            <div class="field" style="margin-bottom:14px">
+              <label class="lbl" for="current_password">Current password</label>
+              <input class="input" id="current_password" name="current_password"
+                     type="password" required>
             </div>
-            {actions}
-          </div>
-        </li>""".format(
-            name=esc(row["staff_name"]),
-            css=css,
-            status=esc(row["status"]),
-            reason=esc(row["reason"] or "No reason given"),
-            when=fmt(row["created_at"], "%d %b %H:%M"),
-            by=" &middot; decided by {}".format(esc(row["decided_by_name"]))
-            if row["decided_by_name"] else "",
-            actions=actions,
-        )
-
-    break_items = "".join(request_item(row, "break") for row in break_requests) or (
-        '<li class="list-group-item small text-body-secondary">No break requests.</li>')
-    assistance_items = "".join(request_item(row, "assistance") for row in assistance_requests) or (
-        '<li class="list-group-item small text-body-secondary">No assistance requests.</li>')
-
-    return """
-<div class="d-flex justify-content-between align-items-end mb-3 flex-wrap gap-2">
-  <div>
-    <h1 class="h3 mb-1">Alerts &amp; requests</h1>
-    <p class="text-body-secondary small mb-0">Fatigue alerts, unassigned tasks, break and assistance requests.</p>
-  </div>
-  <form method="post" action="/supervisor/alerts/read-all">
-    <button class="btn btn-sm btn-outline-secondary">Mark all alerts read</button>
-  </form>
-</div>
-
-<div class="row g-4">
-  <div class="col-xl-7">
-    <div class="card mb-4">
-      <div class="card-header bg-white section-title">System alerts</div>
-      <ul class="list-group list-group-flush">{alert_items}</ul>
-    </div>
-  </div>
-
-  <div class="col-xl-5">
-    <div class="card mb-4">
-      <div class="card-header bg-white section-title">Break requests <span class="badge bg-secondary">{pb} pending</span></div>
-      <ul class="list-group list-group-flush">{break_items}</ul>
-      <div class="card-footer bg-white small text-body-secondary">Approving a break marks the nurse on break and never cancels their tasks (BR-11).</div>
-    </div>
-
-    <div class="card">
-      <div class="card-header bg-white section-title">Assistance requests <span class="badge bg-secondary">{pa} pending</span></div>
-      <ul class="list-group list-group-flush">{assistance_items}</ul>
-    </div>
-  </div>
-</div>""".format(alert_items=alert_items, break_items=break_items,
-                 assistance_items=assistance_items,
-                 pb=len(pending_breaks), pa=len(pending_assistance))
+            <div class="field" style="margin-bottom:14px">
+              <label class="lbl" for="new_password">New password</label>
+              <input class="input" id="new_password" name="new_password" type="password"
+                     required minlength="6">
+            </div>
+            <div class="field" style="margin-bottom:16px">
+              <label class="lbl" for="confirm_password">Confirm new password</label>
+              <input class="input" id="confirm_password" name="confirm_password"
+                     type="password" required minlength="6">
+            </div>
+            <button class="btn btn-primary btn-block">Update password</button>
+          </form>"""),
+    )
+    return body
