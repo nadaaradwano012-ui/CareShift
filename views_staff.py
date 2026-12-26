@@ -102,7 +102,7 @@ def dashboard(staff, picture, shift, active_tasks, finished_tasks, notifications
 
     body = page_head(
         "Hello, {}".format(staff["full_name"].split(" ")[0]),
-        "{} · {}".format(now.strftime("%A %d %B %Y, %H:%M"), staff["job_title"]),
+        "{} &middot; {}".format(now.strftime("%A %d %B %Y, %H:%M"), staff["job_title"]),
         availability_badges(staff),
     )
     body += """
@@ -141,11 +141,11 @@ def dashboard(staff, picture, shift, active_tasks, finished_tasks, notifications
             <dt>Workload</dt><dd>{points} points</dd>
           </dl>""".format(
             shift_name=esc(shift["name"]) if shift else "No shift right now",
-            shift_time=("{} → {}".format(fmt(shift["start"], "%a %d %b %H:%M"),
+            shift_time=("{} &rarr; {}".format(fmt(shift["start"], "%a %d %b %H:%M"),
                                               fmt(shift["end"])) if shift else ""),
             duty=availability_badges(staff),
-            start=fmt(staff["shift_started_at"]) if staff["shift_started_at"] else "—",
-            last_break=fmt(staff["last_break_at"]) if staff["last_break_at"] else "—",
+            start=fmt(staff["shift_started_at"]) if staff["shift_started_at"] else "&mdash;",
+            last_break=fmt(staff["last_break_at"]) if staff["last_break_at"] else "&mdash;",
             tasks=len(active_tasks), points=picture["workload_points"])),
         fri=card(
             fatigue.FRI_LABEL,
@@ -180,7 +180,7 @@ def tasks_page(staff, tasks):
          "<td>{}</td>".format(workload_badge(task["workload_level"])),
          "<td>{}</td>".format(status_badge(task["status"])),
          '<td class="sub">{}</td>'.format(fmt(task["assigned_at"], "%d %b %H:%M")
-                                          if task["assigned_at"] else "—")]
+                                          if task["assigned_at"] else "&mdash;")]
         for task in tasks
     ]
     body = page_head("My tasks", "Work assigned to you, newest first.")
@@ -204,7 +204,7 @@ def task_detail(task, skill, statuses, assignment):
     body = page_head(
         task["title"],
         "Assigned {}".format(fmt(assignment["assigned_at"], "%d %b %Y %H:%M")
-                              if assignment else "—"),
+                              if assignment else "&mdash;"),
         button("Back to my tasks", "/me/tasks", "secondary", "arrow-left"),
     )
     body += """
@@ -228,7 +228,7 @@ def task_detail(task, skill, statuses, assignment):
             workload=workload_badge(task["workload_level"]),
             status=status_badge(task["status"]),
             description=esc(task["description"] or "No description recorded."),
-            skill=esc(skill["name"]) if skill else "—",
+            skill=esc(skill["name"]) if skill else "&mdash;",
             points=task["workload_points"],
             override=override,
         )),
@@ -265,9 +265,9 @@ def breaks_page(staff, requests, active_break, approved):
             '<td class="num">{} min</td>'.format(row["requested_minutes"] or 0),
             "<td>{}</td>".format(badge(row["status"], _status_tone(row["status"]))),
             '<td class="sub">{}</td>'.format(fmt(row["actual_start_at"], "%H:%M")
-                                             if row["actual_start_at"] else "—"),
+                                             if row["actual_start_at"] else "&mdash;"),
             '<td class="sub">{}</td>'.format(fmt(row["actual_end_at"], "%H:%M")
-                                             if row["actual_end_at"] else "—"),
+                                             if row["actual_end_at"] else "&mdash;"),
             '<td class="sub">{}</td>'.format(esc(row["reason"] or "")),
             '<td><div class="row-actions">{}</div></td>'.format(actions),
         ])
@@ -320,10 +320,10 @@ def breaks_page(staff, requests, active_break, approved):
 def assistance_page(staff, requests, task_options):
     rows = [
         ['<td class="sub">{}</td>'.format(fmt(row["created_at"], "%d %b %H:%M")),
-         '<td class="sub">{}</td>'.format(esc(row["task_title"] or "—")),
+         '<td class="sub">{}</td>'.format(esc(row["task_title"] or "&mdash;")),
          '<td class="sub">{}</td>'.format(esc(row["reason"] or "")),
          "<td>{}</td>".format(badge(row["status"], _status_tone(row["status"]))),
-         '<td class="sub">{}</td>'.format(esc(row["resolution_notes"] or "—"))]
+         '<td class="sub">{}</td>'.format(esc(row["resolution_notes"] or "&mdash;"))]
         for row in requests
     ]
     options = "".join(

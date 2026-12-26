@@ -75,7 +75,7 @@ def users(users_list, staff_members):
                     fmt(row["created_at"], "created %d %b %Y"))),
             "<td>{}</td>".format(badge(row["role"], {
                 "supervisor": "blue", "staff": "green", "admin": "purple"}.get(row["role"], "grey"))),
-            '<td class="sub">{}</td>'.format(esc(row["staff_name"] or "—")),
+            '<td class="sub">{}</td>'.format(esc(row["staff_name"] or "&mdash;")),
             "<td>{}</td>".format(badge("Active", "green") if row["is_active"]
                                  else badge("Inactive", "grey")),
             '<td><div class="row-actions">'
@@ -134,7 +134,7 @@ def users(users_list, staff_members):
 def staff_profiles(rows):
     table_rows = [
         [esc(row["full_name"]), '<span class="sub">{}</span>'.format(esc(row["job_title"])),
-         '<span class="sub">{}</span>'.format(esc(row["phone"] or "—")),
+         '<span class="sub">{}</span>'.format(esc(row["phone"] or "&mdash;")),
          availability_badges(row),
          '<span class="sub">{}</span>'.format(esc(row["username"] or "no account")),
          badge("Active", "green") if row["account_active"] else badge("Inactive", "grey")]

@@ -96,7 +96,7 @@ def workload_badge(level):
 
 
 def risk_badge(level, index=None):
-    text = level if index is None else "{:.0f} · {}".format(index, level)
+    text = level if index is None else "{:.0f} &middot; {}".format(index, level)
     return badge(text, RISK_TONE.get(level, "grey"), dot=True)
 
 
@@ -517,7 +517,7 @@ def layout(user, title, body, active="", counts=None, flash=None):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title} · CareShift</title>
+  <title>{title} &middot; CareShift</title>
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -550,7 +550,7 @@ def standalone(title, body):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title} · CareShift</title>
+  <title>{title} &middot; CareShift</title>
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -594,3 +594,74 @@ def error_page(code, headline, detail="", reference="", hint=""):
             "lines of the terminal to report it.</div>".format(ref=esc(reference))
             if reference else ""),
     ))
+
+
+# ---------------------------------------------------------------------------
+# AI components: Explainable AI tooltip, fatigue breakdown, readiness, forecast
+# ---------------------------------------------------------------------------
+def tooltip(body_html, label="Explain this AI recommendation", icon_name="help"):
+    """Hover/focus tooltip. body_html is trusted markup built by the caller."""
+    return (
+        '<span class="tip" tabindex="0" role="button" aria-label="{label}">{icon}'
+        '<span class="tip-body" role="tooltip">{body}</span></span>'
+    ).format(label=esc(label), icon=icon(icon_name, 15), body=body_html)
+
+
+def tooltip_list(title, items, note=""):
+    """Tooltip body: a heading, a short list and an optional model note."""
+    entries = "".join("<li>{}</li>".format(esc(item)) for item in items)
+    return (
+        '<strong class="tip-title">{title}</strong><ul>{entries}</ul>{note}'.format(
+            title=esc(title), entries=entries,
+            note='<div class="tip-note">{}</div>'.format(esc(note)) if note else "")
+    )
+
+
+def readiness_badge(score, band=None, tone="blue"):
+    text = "Readiness {:.0f}%".format(score)
+    if band:
+        text += " &middot; {}".format(band)
+    return badge(text, tone, dot=True)
+
+
+def fatigue_breakdown(picture):
+    """The three model inputs behind the AI Fatigue Score, with contributions.
+
+    Stacked layout (not a wide table) so it reads the same in a narrow side
+    column and in a full-width card.
+    """
+    blocks = []
+    for item in picture["inputs"]:
+        blocks.append("""
+      <div style="margin-bottom:16px">
+        <div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline">
+          <strong style="font-size:13px">{label}</strong>
+          <span style="font-weight:600;white-space:nowrap">{value}</span>
+        </div>
+        <div style="margin:8px 0 6px">{bar}</div>
+        <div class="help">{sub:.0f}/100 &times; weight {weight:.2f} = <strong>{contrib:.1f}</strong>
+          points &middot; {scale}</div>
+      </div>""".format(
+            label=esc(item["label"]), value=esc(item["value_text"]),
+            bar=progress(item["sub_score"], 100, item["tone"]),
+            sub=item["sub_score"], weight=item["weight"], contrib=item["contribution"],
+            scale=esc(item["scale"])))
+    blocks.append("""
+      <div class="ai-total">
+        <div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline">
+          <strong>AI Fatigue Score (FRI)</strong>
+          <span style="font-weight:700;font-size:16px;white-space:nowrap">{index:.1f} / 100</span>
+        </div>
+        <div class="help">{formula} &middot; {level} risk</div>
+      </div>""".format(
+        index=picture["index"], formula=esc(picture["formula"]), level=esc(picture["level"])))
+    return "".join(blocks) + '<div class="help" style="margin-top:12px">{}</div>'.format(
+        esc(picture["model_note"]))
+
+
+def forecast_chart(series, maximum, empty_title="No forecast yet"):
+    """Hourly case volume: recorded hours in blue, forecast hours in the alert tone."""
+    if not series:
+        return empty_state(empty_title, "The forecast needs at least one hour of data.", "activity")
+    rows = [(label, value, maximum, tone) for label, value, tone in series]
+    return chart_bars(rows, empty_title, "The forecast needs at least one hour of data.")

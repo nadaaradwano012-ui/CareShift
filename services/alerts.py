@@ -2,7 +2,7 @@
 
 Alerts are conditions the department must act on:
   High Fatigue Risk, No Eligible Staff, All Eligible Staff High Risk,
-  Delayed Break, Assignment Conflict.
+  Delayed Break, Assignment Conflict, AI Surge Alert.
 
 Notifications are information for one user (assignment, task update, request
 decision). They are a separate concept with their own table.
@@ -15,13 +15,14 @@ from datetime import datetime, timedelta
 
 import data
 from security import to_str
-from services import breaks, fatigue
+from services import breaks, fatigue, forecast
 
 # ---------------------------------------------------------------------------
 # CONFIGURATION BLOCK
 # ---------------------------------------------------------------------------
 ALERT_COOLDOWN_HOURS = 6
 FATIGUE_ALERT_THRESHOLD = fatigue.FATIGUE_CONFIG["HIGH_FATIGUE_ALERT_THRESHOLD"]
+SURGE_ALERT_COOLDOWN_HOURS = forecast.ALERT_COOLDOWN_HOURS
 
 
 def _since(hours):
@@ -70,6 +71,16 @@ def refresh_condition_alerts(now=None):
             staff_id=staff["id"],
             cooldown_hours=breaks.DELAYED_BREAK_ALERT_COOLDOWN_HOURS,
         )
+        if alert_id:
+            raised.append(alert_id)
+
+    # Workload & Surge Forecasting: the alert only exists while the forecast is
+    # above its threshold, and it is not repeated inside the cooldown window.
+    on_duty = len([staff for staff in data.all_staff() if staff["on_duty"]])
+    surge = forecast.forecast(now, on_duty)
+    if surge["triggered"]:
+        alert_id = _raise_once(
+            "AI Surge Alert", surge["message"], cooldown_hours=SURGE_ALERT_COOLDOWN_HOURS)
         if alert_id:
             raised.append(alert_id)
     return raised

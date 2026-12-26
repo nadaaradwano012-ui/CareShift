@@ -1,7 +1,7 @@
 """Supervisor pages, assembled from the design system in ui.py."""
 
 from security import fmt
-from services import fatigue
+from services import fatigue, recommendation
 from ui import (
     availability_badges,
     badge,
@@ -11,22 +11,27 @@ from ui import (
     donut,
     empty_state,
     esc,
-    metric_row,
+    fatigue_breakdown,
+    forecast_chart,
+    icon,
+    mini_ring,
     page_head,
     priority_badge,
-    progress,
+    readiness_badge,
     risk_badge,
     risk_ring,
     stat_card,
     stat_card_ref,
     status_badge,
     table,
+    tooltip,
+    tooltip_list,
     workload_badge,
 )
 
 
 def _fmt(value, pattern="%H:%M"):
-    return fmt(value, pattern) if value else "—"
+    return fmt(value, pattern) if value else "&mdash;"
 
 
 def _staff_cell(staff, sub=None):
@@ -39,7 +44,7 @@ def _staff_cell(staff, sub=None):
 # ---------------------------------------------------------------------------
 # dashboard
 # ---------------------------------------------------------------------------
-def dashboard(stats, rows, pending_breaks, pending_assistance, alerts, now):
+def dashboard(stats, rows, pending_breaks, pending_assistance, alerts, now, surge):
     total = max(stats["total"], 1)
 
     def pct(value):
@@ -88,11 +93,20 @@ def dashboard(stats, rows, pending_breaks, pending_assistance, alerts, now):
     for staff, picture, shift, skills in rows:
         staff_rows.append([
             '<td>{}</td>'.format(_staff_cell(staff)),
-            '<td class="sub">{}</td>'.format(esc(shift["name"]) if shift else "—"),
+            '<td class="sub">{}</td>'.format(esc(shift["name"]) if shift else "&mdash;"),
             "<td>{}</td>".format(availability_badges(staff)),
             '<td class="num">{}</td>'.format(picture["active_task_count"]),
             '<td class="num">{}</td>'.format(picture["workload_points"]),
-            '<td class="num">{:.0f}</td>'.format(picture["index"]),
+            '<td class="num">{:.0f}{tip}</td>'.format(picture["index"],
+                tip=tooltip(
+                    tooltip_list("AI Fatigue Score inputs",
+                                 ["{} {}: sub-score {:.0f}/100, weight {:.2f}, "
+                                  "contributes {:.1f} points".format(
+                                      item["label"], item["value_text"], item["sub_score"],
+                                      item["weight"], item["contribution"])
+                                  for item in picture["inputs"]],
+                                 picture["model_note"]),
+                    label="Explain the AI Fatigue Score of {}".format(staff["full_name"]))),
             "<td>{}</td>".format(risk_badge(picture["level"])),
             '<td><div class="row-actions">'
             '<a class="btn btn-secondary btn-sm" href="/supervisor/staff/{id}">View</a>'
@@ -103,9 +117,9 @@ def dashboard(stats, rows, pending_breaks, pending_assistance, alerts, now):
     for row in pending_breaks:
         request_items.append(
             '<div class="list-item"><div class="grow">'
-            '<div class="who">{name} · break</div>'
+            '<div class="who">{name} &middot; break</div>'
             '<div class="sub">{reason}</div>'
-            '<div class="meta">{when} · {minutes} min requested</div></div>'
+            '<div class="meta">{when} &middot; {minutes} min requested</div></div>'
             '<div class="row-actions" style="flex-wrap:nowrap">'
             '<form method="post" action="/supervisor/breaks/{id}/approve">'
             '<button class="btn btn-success btn-sm">Approve</button></form>'
@@ -119,7 +133,7 @@ def dashboard(stats, rows, pending_breaks, pending_assistance, alerts, now):
     for row in pending_assistance:
         request_items.append(
             '<div class="list-item"><div class="grow">'
-            '<div class="who">{name} · assistance</div>'
+            '<div class="who">{name} &middot; assistance</div>'
             '<div class="sub">{reason}</div>'
             '<div class="meta">{when}</div></div>'
             '<div class="row-actions">'
@@ -159,6 +173,81 @@ def dashboard(stats, rows, pending_breaks, pending_assistance, alerts, now):
         + button("Break management", "/supervisor/breaks", "secondary", "coffee"),
     )
     body += '<div class="grid grid-4" style="margin-bottom:20px">{}</div>'.format(cards)
+
+    # --- Workload & Surge Forecasting (FR-10) ------------------------------
+    # Proactive alert first: it is the one thing on this page that asks the
+    # supervisor to act before the surge arrives.
+    if surge["triggered"]:
+        if surge["over_capacity"]:
+            headline = "AI Surge Alert &middot; forecast above capacity at {}".format(
+                esc(surge["peak"]["label"]))
+        else:
+            headline = "AI Surge Alert &middot; {:+.0f}% in the next {} hours".format(
+                surge["change_pct"], surge["horizon_hours"])
+        body += """
+    <div class="surge-banner">
+      <div class="surge-icon">{icon}</div>
+      <div class="grow">
+        <strong>{headline}</strong>
+        <div class="sub">Peak forecast {peak:.1f} cases/h at {peak_label}, against a capacity of
+          {capacity:.1f} cases/h with {on_duty} staff on duty ({change:+.0f}% on the last
+          {hours} hours).</div>
+        <div class="surge-rec"><strong>Staffing recommendation:</strong> {recommendation}</div>
+      </div>
+      <div class="row-actions"><a class="btn btn-secondary btn-sm"
+        href="/supervisor/alerts">All alerts</a></div>
+    </div>""".format(
+            icon=icon("alert", 18),
+            headline=headline,
+            peak=surge["peak"]["value"],
+            peak_label=esc(surge["peak"]["label"]),
+            capacity=surge["capacity"],
+            on_duty=surge["on_duty"],
+            change=surge["change_pct"],
+            hours=surge["horizon_hours"],
+            recommendation=esc(surge["recommendation"]),
+        )
+
+    forecast_figures = "".join([
+        "<dt>Recorded, last {}h</dt><dd>{:.1f} cases/h</dd>".format(
+            surge["horizon_hours"], surge["recent_avg"]),
+        "<dt>Forecast, next {}h</dt><dd>{:.1f} cases/h</dd>".format(
+            surge["horizon_hours"], surge["forecast_avg"]),
+        "<dt>Predicted change</dt><dd>{:+.0f}%</dd>".format(surge["change_pct"]),
+        "<dt>Peak hour</dt><dd>{} &middot; {:.1f} cases/h</dd>".format(
+            esc(surge["peak"]["label"]), surge["peak"]["value"]),
+        "<dt>Capacity now</dt><dd>{:.1f} cases/h ({} on duty)</dd>".format(
+            surge["capacity"], surge["on_duty"]),
+    ])
+    body += '<div style="margin-bottom:20px">{}</div>'.format(card(
+        "AI workload & surge forecast",
+        '<div class="grid grid-2-1"><div>{chart}</div>'
+        '<div><dl class="kv">{figures}</dl>'
+        '<div class="help" style="margin-top:12px">{recommendation}</div></div></div>'
+        '<div class="help" style="margin-top:12px">{note}</div>'.format(
+            chart=forecast_chart(surge["series"], surge["series_max"]),
+            figures=forecast_figures,
+            recommendation=esc(surge["recommendation"]),
+            note=esc(surge["model_note"]),
+        ),
+        hint="Hourly case volume: blue = recorded, coloured = forecast.",
+        actions=badge("Forecast: {}".format(surge["level"]), surge["tone"], dot=True)
+        + tooltip(
+            tooltip_list(
+                "How this forecast is produced",
+                ["Hourly case volume = base volume x seasonal hour curve x weekday factor x "
+                 "seeded variation.",
+                 "Forecast = the same profile evaluated for the next {} hours.".format(
+                     surge["horizon_hours"]),
+                 "Surge alert when the forecast rises {:.0f}% or more above a meaningful "
+                 "volume, or when it goes above capacity ({} on duty x {:.1f} cases/h).".format(
+                     surge["threshold_pct"], surge["on_duty"],
+                     surge["capacity"] / max(surge["on_duty"], 1)),
+                 "Staffing advice = the gap between the peak forecast and capacity."],
+                surge["model_note"]),
+            label="How this forecast is produced",
+        ),
+    ))
     body += """
     <div class="grid grid-2-1">
       {workload}
@@ -211,7 +300,7 @@ def staff_list(rows, note):
             "<td>{}</td>".format(_staff_cell(staff)),
             '<td>{}</td>'.format(" ".join(
                 badge(skill["name"], "grey") for skill in skills) or '<span class="sub">None</span>'),
-            '<td class="sub">{}</td>'.format(esc(shift["name"]) if shift else "—"),
+            '<td class="sub">{}</td>'.format(esc(shift["name"]) if shift else "&mdash;"),
             "<td>{}</td>".format(availability_badges(staff)),
             '<td class="num">{}</td>'.format(picture["active_task_count"]),
             '<td class="num">{}</td>'.format(picture["workload_points"]),
@@ -319,18 +408,11 @@ def staff_detail(staff, picture, tasks, shift, skills, account_active):
         for task in tasks
     ]
 
-    breakdown = "".join([
-        metric_row("Working hours", "{:.0f}".format(picture["working_hours_score"]),
-                   progress(picture["working_hours_score"], 100, "blue")),
-        metric_row("Break delay", "{:.0f}".format(picture["break_interval_score"]),
-                   progress(picture["break_interval_score"], 100, "orange")),
-        metric_row("Workload", "{:.0f}".format(picture["workload_score"]),
-                   progress(picture["workload_score"], 100, "purple")),
-    ])
+    breakdown = fatigue_breakdown(picture)
 
     body = page_head(
         staff["full_name"],
-        "{} · {} · {}".format(
+        "{} &middot; {} &middot; {}".format(
             staff["job_title"], staff["phone"] or "no phone",
             "account active" if account_active else "account inactive"),
         button("Back to staff", "/supervisor/staff", "secondary", "arrow-left")
@@ -395,7 +477,7 @@ def schedule_grid(schedule, now):
     """Week/day schedule grid: time bands down the side, one column per day."""
     header = ['<th class="row-head">Time</th>']
     for day in schedule["days"]:
-        label = day["label"] + (" · today" if day["is_today"] else "")
+        label = day["label"] + (" &middot; today" if day["is_today"] else "")
         header.append("<th>{}</th>".format(label))
 
     rows = []
@@ -433,7 +515,7 @@ def shifts(shifts, staff_members, now, default_date, schedule):
             '<span class="badge badge-grey" style="padding:6px 10px">{name}'
             '<form method="post" action="/supervisor/shifts/{shift_id}/remove/{staff_id}" '
             'style="display:inline;margin-left:6px">'
-            '<button class="btn btn-ghost btn-sm" style="padding:0 2px" title="Remove">×'
+            '<button class="btn btn-ghost btn-sm" style="padding:0 2px" title="Remove">&times;'
             "</button></form></span> ".format(
                 name=esc(member["full_name"]), shift_id=shift["id"], staff_id=member["id"]
             )
@@ -455,12 +537,12 @@ def shifts(shifts, staff_members, now, default_date, schedule):
                 <div style="font-weight:600;display:flex;gap:8px;align-items:center">
                   {name} {running_badge}
                 </div>
-                <div class="sub">{start} → {end}</div>
+                <div class="sub">{start} &rarr; {end}</div>
               </div>
               <form method="post" action="/supervisor/shifts/{id}/assign"
                     style="display:flex;gap:8px;align-items:start">
                 <select class="input" name="staff_id" required style="width:auto">
-                  <option value="">Assign staff…</option>{options}
+                  <option value="">Assign staff&hellip;</option>{options}
                 </select>
                 <button class="btn btn-primary btn-sm">Add</button>
               </form>
@@ -484,10 +566,10 @@ def shifts(shifts, staff_members, now, default_date, schedule):
 
     toolbar = """
       <div class="toolbar">
-        <a class="chip-btn" href="{prev}">‹ Previous</a>
+        <a class="chip-btn" href="{prev}">&lsaquo; Previous</a>
         <a class="chip-btn" href="{today}">Today</a>
         <span class="chip-btn" style="background:var(--bg)">{range_label}</span>
-        <a class="chip-btn" href="{next_url}">Next ›</a>
+        <a class="chip-btn" href="{next_url}">Next &rsaquo;</a>
         <span class="spacer"></span>
         <span class="seg">
           <a class="{day_active}" href="{day_url}">Day</a>
@@ -558,7 +640,7 @@ def tasks(task_rows, counts, active_status, total):
             '<td class="num">{}</td>'.format(task["workload_points"]),
             '<td class="sub">{}</td>'.format(esc(task["skill_name"])),
             "<td>{}</td>".format(status_badge(task["status"])),
-            '<td class="sub">{}</td>'.format(esc(task["assignee"]) if task["assignee"] else "—"),
+            '<td class="sub">{}</td>'.format(esc(task["assignee"]) if task["assignee"] else "&mdash;"),
             '<td><div class="row-actions">{actions}</div></td>'.format(
                 actions=(
                     '<a class="btn btn-primary btn-sm" href="/supervisor/tasks/{}/assign">'
@@ -637,7 +719,7 @@ def task_form(skills, priorities, workload_levels, points_map, values):
           <div class="field">
             <label class="lbl" for="required_skill_id">Required skill</label>
             <select class="input" id="required_skill_id" name="required_skill_id" required>
-              <option value="">Choose a skill…</option>{skill_options}
+              <option value="">Choose a skill&hellip;</option>{skill_options}
             </select>
           </div>
         </div>
@@ -665,7 +747,7 @@ def task_detail(task, history, assignee, skill, statuses):
             '<td class="sub">{}</td>'.format(esc(row["assigned_by_name"] or "system")),
             "<td>{}</td>".format(
                 badge("Current", "blue") if row["active"] else badge("Replaced", "grey")),
-            '<td class="sub">{}</td>'.format(esc(row["override_justification"] or "—")),
+            '<td class="sub">{}</td>'.format(esc(row["override_justification"] or "&mdash;")),
         ]
         for row in history
     ]
@@ -704,7 +786,7 @@ def task_detail(task, history, assignee, skill, statuses):
             workload=workload_badge(task["workload_level"]),
             status=status_badge(task["status"]),
             description=esc(task["description"] or "No description recorded."),
-            skill=esc(skill["name"]) if skill else "—",
+            skill=esc(skill["name"]) if skill else "&mdash;",
             points=task["workload_points"],
             assignee=esc(assignee["full_name"]) if assignee else
             '<span class="sub">Unassigned</span>',
@@ -762,6 +844,8 @@ def assignment(task, result, skill, confirmation=None, values=None):
               <div style="display:flex;gap:18px;text-align:center;flex-wrap:wrap">
                 <div><div class="sub">FRI</div><div style="font-weight:700">{fri:.0f}</div>
                   {risk}</div>
+                <div><div class="sub">Readiness</div>
+                  <div style="font-weight:700">{readiness:.0f}%</div>{rtag}</div>
                 <div><div class="sub">Workload</div>
                   <div style="font-weight:700">{points} pts</div></div>
                 <div><div class="sub">Active tasks</div>
@@ -783,21 +867,26 @@ def assignment(task, result, skill, confirmation=None, values=None):
             reasons=reasons,
             fri=picture["index"],
             risk=risk_badge(picture["level"]),
+            readiness=candidate["readiness"],
+            rtag=badge(candidate["readiness_band"], candidate["readiness_tone"]),
             points=candidate["workload_points"],
             tasks=candidate["active_task_count"],
-            shift=esc(candidate["shift"]["name"]) if candidate["shift"] else "—",
+            shift=esc(candidate["shift"]["name"]) if candidate["shift"] else "&mdash;",
         ))
 
-    excluded_rows = [
-        ["<td>{}</td>".format(esc(row["staff"]["full_name"])),
-         '<td class="sub">{}</td>'.format(esc("; ".join(row["reasons"]))),
-         "<td>{}</td>".format(risk_badge(row["fatigue"]["level"]))]
+    excluded_items = "".join(
+        '<div class="list-item"><div class="grow">'
+        '<div class="who">{name}</div>'
+        '<div class="sub">{reasons}</div></div>'
+        '<div class="row-actions">{risk}</div></div>'.format(
+            name=esc(row["staff"]["full_name"]),
+            reasons=esc("; ".join(row["reasons"])),
+            risk=risk_badge(row["fatigue"]["level"]))
         for row in result["excluded"]
-    ]
+    )
 
     warning = ""
-    if result["warning"]:
-        warning = '<div class="alert alert-danger">{}</div>'.format(esc(result["warning"]))
+    if result["warning"]:        warning = '<div class="alert alert-danger">{}</div>'.format(esc(result["warning"]))
     elif result["all_high_risk"]:
         warning = (
             '<div class="alert alert-warning"><strong>Every eligible candidate is at high '
@@ -805,15 +894,67 @@ def assignment(task, result, skill, confirmation=None, values=None):
             "before this assignment can be saved.</div>"
         )
 
+    # --- AI Suggestion Card: the recommendation the supervisor is looking at ---
+    ai_card = ""
+    top = result["top"]
+    if top is not None:
+        why = "".join("<li>{}</li>".format(esc(line)) for line in result["explanation"])
+        ai_card = """
+    <div class="ai-card" style="margin-bottom:20px">
+      <div class="ai-card-top">
+        <div>
+          <div class="ai-kicker">{spark} AI Suggestion &middot; Smart Matching &amp; Recommendation</div>
+          <div class="ai-name">#{rank} {name} {recommended}{tip}</div>
+          <div class="sub">{title} &middot; chosen from {count} eligible candidate{plural}</div>
+        </div>
+        <div class="ai-figures">
+          <div>{ring}<div class="fig-label">Readiness</div>
+            <div class="sub">{band} readiness</div></div>
+          <div><div class="fig-value">{fri:.0f}</div>
+            <div class="fig-label">Fatigue Score</div>{risk}</div>
+          <div><div class="fig-value">{points}</div>
+            <div class="fig-label">Workload pts</div></div>
+          <div><div class="fig-value">{tasks}</div>
+            <div class="fig-label">Active tasks</div></div>
+        </div>
+      </div>
+      <div class="ai-why">
+        <strong>Why this candidate was chosen</strong>
+        <ul>{why}</ul>
+        <div class="help" style="margin-top:8px">{note}</div>
+      </div>
+    </div>""".format(
+            spark=icon("activity", 14),
+            rank=top["rank"],
+            name=esc(top["staff"]["full_name"]),
+            recommended=badge("AI recommended", "blue"),
+            tip=tooltip(
+                tooltip_list("Explainable AI: why this candidate",
+                             result["explanation"], recommendation.READINESS_MODEL_NOTE),
+                label="Explainable AI: why this candidate was chosen"),
+            title=esc(top["staff"]["job_title"]),
+            count=len(result["candidates"]),
+            plural="" if len(result["candidates"]) == 1 else "s",
+            ring=mini_ring(top["readiness"], top["readiness_tone"], "Readiness"),
+            band=esc(top["readiness_band"]),
+            fri=top["fatigue"]["index"],
+            risk=risk_badge(top["fatigue"]["level"]),
+            points=top["workload_points"],
+            tasks=top["active_task_count"],
+            why=why,
+            note=esc(recommendation.READINESS_MODEL_NOTE),
+        )
+
     body = page_head(
         "Assign: {}".format(task["title"]),
-        "Priority {} · workload {} ({} points) · requires {}".format(
+        "Priority {} &middot; workload {} ({} points) &middot; requires {}".format(
             task["priority"], task["workload_level"], task["workload_points"],
             skill["name"] if skill else "n/a"),
         button("Back to task", "/supervisor/tasks/{}".format(task["id"]),
                "secondary", "arrow-left"),
     )
     body += warning
+    body += ai_card
 
     if confirmation is not None:
         # Second step: explicit confirmation when every candidate is high risk.
@@ -870,6 +1011,7 @@ def assignment(task, result, skill, confirmation=None, values=None):
           </div>
           <div>
             {task_card}
+            {breakdown}
             {excluded}
           </div>
         </div>""".format(
@@ -885,12 +1027,16 @@ def assignment(task, result, skill, confirmation=None, values=None):
               </dl>""".format(
                 priority=priority_badge(task["priority"]),
                 workload=workload_badge(task["workload_level"]),
-                skill=esc(skill["name"]) if skill else "—",
-                description=esc(task["description"] or "—"),
+                skill=esc(skill["name"]) if skill else "&mdash;",
+                description=esc(task["description"] or "&mdash;"),
             )),
             excluded=card("Not eligible, and why",
-                          table(["Staff", "Reason", "FRI"], excluded_rows,
-                                "Everyone is eligible", "", "users")),
+                          excluded_items or empty_state("Everyone is eligible", "", "users")),
+            breakdown=card(
+                "How the AI scored the top candidate",
+                fatigue_breakdown(result["top"]["fatigue"]),
+                hint="Predictive Fatigue Model inputs for {}.".format(
+                    result["top"]["staff"]["full_name"])) if result["top"] else "",
         )
     else:
         body += card("No eligible staff member", """
@@ -926,7 +1072,7 @@ def assignments_page(pending_tasks, feed):
          "<td>{}</td>".format(esc(row["staff_name"])),
          '<td class="sub">{}</td>'.format(esc(row["assigned_by_name"] or "system")),
          '<td class="sub">{}</td>'.format(
-             esc(row["override_justification"] or "—"))]
+             esc(row["override_justification"] or "&mdash;"))]
         for row in feed
     ]
     body = page_head("Task assignments",
@@ -981,10 +1127,10 @@ def breaks_page(groups, counts):
                 '<td class="num">{} min</td>'.format(row["requested_minutes"] or 0),
                 "<td>{}</td>".format(status_badge(row["status"])),
                 '<td class="sub">{}</td>'.format(fmt(row["actual_start_at"], "%H:%M")
-                                                 if row["actual_start_at"] else "—"),
+                                                 if row["actual_start_at"] else "&mdash;"),
                 '<td class="sub">{}</td>'.format(fmt(row["actual_end_at"], "%H:%M")
-                                                 if row["actual_end_at"] else "—"),
-                '<td class="sub">{}</td>'.format(elapsed or "—"),
+                                                 if row["actual_end_at"] else "&mdash;"),
+                '<td class="sub">{}</td>'.format(elapsed or "&mdash;"),
                 '<td><div class="row-actions">{}</div></td>'.format("".join(actions)),
             ])
         return rows
@@ -1035,13 +1181,13 @@ def assistance_page(requests):
         rows.append([
             '<td><div class="who">{}</div><div class="sub">{}</div></td>'.format(
                 esc(row["staff_name"]), fmt(row["created_at"], "%d %b %H:%M")),
-            '<td class="sub">{}</td>'.format(esc(row["task_title"] or "—")),
+            '<td class="sub">{}</td>'.format(esc(row["task_title"] or "&mdash;")),
             '<td class="sub">{}</td>'.format(esc(row["reason"] or "")),
             "<td>{}</td>".format(badge(row["status"],
                                        {"Pending": "orange", "Under Review": "blue",
                                         "Resolved": "green", "Rejected": "grey"}.get(
                                             row["status"], "grey"))),
-            '<td class="sub">{}</td>'.format(esc(row["resolution_notes"] or "—")),
+            '<td class="sub">{}</td>'.format(esc(row["resolution_notes"] or "&mdash;")),
             '<td><div class="row-actions">{}</div></td>'.format("".join(actions)),
         ])
     body = page_head("Assistance requests",
@@ -1097,8 +1243,8 @@ def audit_page(entries):
         ['<td class="sub">{}</td>'.format(fmt(row["created_at"], "%d %b %Y %H:%M:%S")),
          "<td>{}</td>".format(esc(row["actor_name"] or "system")),
          "<td>{}</td>".format(esc(row["action"])),
-         '<td class="sub">{}</td>'.format(esc(row["entity_type"] or "—")),
-         '<td class="num">{}</td>'.format(row["entity_id"] if row["entity_id"] else "—"),
+         '<td class="sub">{}</td>'.format(esc(row["entity_type"] or "&mdash;")),
+         '<td class="num">{}</td>'.format(row["entity_id"] if row["entity_id"] else "&mdash;"),
          '<td class="sub">{}</td>'.format(esc(row["detail"] or ""))]
         for row in entries
     ]
@@ -1122,7 +1268,7 @@ def profile_page(user, staff, role_summary):
         role=esc(user["role"]),
         name=esc(user["display_name"]),
         staff_block=(
-            "<dt>Staff record</dt><dd>{} · {}</dd>".format(
+            "<dt>Staff record</dt><dd>{} &middot; {}</dd>".format(
                 esc(staff["full_name"]), esc(staff["job_title"])) if staff else ""),
         active=badge("Active", "green") if user["is_active"] else badge("Inactive", "grey"),
     )

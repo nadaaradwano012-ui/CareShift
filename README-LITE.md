@@ -53,8 +53,9 @@ views_auth.py              login page
 views_supervisor.py        supervisor pages
 views_staff.py             medical staff pages
 views_admin.py             administrator pages
-services/fatigue.py        estimated operational fatigue risk (FRI)
-services/recommendation.py eligibility, ranking, reasons, high-risk detection, revalidation
+services/fatigue.py        Predictive Fatigue Model (AI Fatigue Score, FRI)
+services/recommendation.py eligibility, ranking, Readiness Score, explanation, revalidation
+services/forecast.py       Workload & Surge Forecasting (hourly profile, next 2 hours)
 services/breaks.py         break lifecycle and delayed-break detection
 services/alerts.py         operational alerts (deduplicated) and user notifications
 static/app.css             design tokens, layout and components
@@ -85,7 +86,7 @@ Profiles, Role Management, Skills Management, Audit Log, Profile / Settings.
 | A task needs a priority and a required skill | `handlers.task_new_post` |
 | Eligibility: active account, on duty, on an active shift, available, not on a break, holds the skill, below the task cap | `services/recommendation.py::_exclusion_reasons` |
 | Eligibility is re-checked when the assignment is saved | `recommendation.revalidate()` inside `handlers.task_assign` |
-| Ranking: FRI ascending, then workload points ascending, then shift assignment ID ascending | `recommendation.evaluate()` sort key |
+| Ranking: FRI ascending, then workload points ascending, then active task count, then shift assignment ID ascending | `recommendation.evaluate()` sort key |
 | Override of the top-ranked candidate requires a written justification, stored on the assignment | `handlers.task_assign` + `task_assignment.override_justification` |
 | All eligible candidates at FRI >= 70 require a second supervisor confirmation, stored on the assignment | `handlers.task_assign` + `task_assignment.high_risk_confirmed` |
 | Nothing is ever assigned automatically | the assignment page has no side effects |
@@ -95,7 +96,24 @@ Profiles, Role Management, Skills Management, Audit Log, Profile / Settings.
 | Alerts only for real operational conditions; notifications are separate | `services/alerts.py`, `notification` table |
 | Audit trail of real actions | `data.log_audit()` called from every mutating handler |
 
-## Fatigue model (services/fatigue.py)
+## The three AI models
+
+The project document (Part 5, "AI Component Description") requires three AI models. All three
+are implemented in `services/`, named exactly as the document names them, and every number they
+produce is shown in the interface with the inputs behind it.
+
+**What they are, honestly.** The document allows a prototype built on simulated data. These are
+deterministic prototype models with fixed coefficients. There are no trained weights, no real
+hospital data, no ML library and no external service. Each model is a formula you can read and
+check in the file named below, and the interface says so where the numbers are shown.
+
+| Model | Requirement IDs | File | What it produces |
+|---|---|---|---|
+| Predictive Fatigue Model (ML Regression) | FR-05, FR-10 | `services/fatigue.py` | AI Fatigue Score (FRI, 0-100%) and the Low/Moderate/High risk band, with the three input sub-scores |
+| Smart Matching & Recommendation | FR-05, FR-06 | `services/recommendation.py` | Ranked eligible staff, a Readiness Score (%) per candidate, and an Explainable AI tooltip for the top candidate |
+| Workload & Surge Forecasting (Time-Series) | FR-10 | `services/forecast.py` | Hourly case volume for the next 2 hours, the predicted percentage change, a surge alert and a staffing recommendation |
+
+### 1. Predictive Fatigue Model (services/fatigue.py)
 
 ```
 H = min(100, consecutive_working_hours / 8  * 100)
@@ -105,14 +123,69 @@ W = min(100, active_workload_points   / 20 * 100)
 FRI = 0.40 * H + 0.30 * B + 0.30 * W
 ```
 
-Risk categories: **0 <= FRI < 40 Low**, **40 <= FRI < 70 Moderate**, **70 <= FRI <= 100 High**.
-Active workload points are the sum of `workload_points` for tasks in status Assigned or In
-Progress. Every constant (the three full-score values, the three weights, the band boundaries, the
-alert threshold) is in `FATIGUE_CONFIG` at the top of the file.
+Risk categories: **0 <= FRI < 40 Low (green)**, **40 <= FRI < 70 Moderate (yellow)**,
+**70 <= FRI <= 100 High (red)**. Active workload points are the sum of `workload_points` for
+tasks in status Assigned or In Progress. Every constant (the three full-score values, the three
+weights, the band boundaries, the alert threshold) is in `FATIGUE_CONFIG` at the top of the file.
 
-FRI is labelled **Estimated Operational Fatigue Risk** everywhere, with the disclaimer:
+The three inputs, their 0-100 sub-scores and their weighted contribution are returned with every
+prediction, so the interface shows the working behind the number instead of a bare percentage:
+the staff detail page prints the full breakdown, and the FRI column on the supervisor dashboard
+carries the same breakdown in a tooltip.
+
+FRI is labelled **AI Fatigue Score (FRI)** everywhere, with the disclaimer:
 *"FRI is an operational estimate based on recorded workload, working hours, and break information.
 It is not a medical assessment."*
+
+### 2. Smart Matching & Recommendation (services/recommendation.py)
+
+Eligibility first (BR-01): active account, on duty, on the running shift, available, not on a
+break, holds the required skill, below the active-task cap. Only eligible staff are ranked.
+
+```
+readiness = 100 - (0.55 * FRI + 0.30 * workload pressure + 0.15 * task load)
+workload pressure = min(100, active workload points / 20 * 100)
+task load         = min(100, active task count / 5 * 100)
+```
+
+Ranking itself stays the documented rule: **FRI ascending, then workload points ascending, then
+active task count, then shift assignment ID** (the last key only makes ties reproducible). The
+Readiness Score is a display score that explains how ready a candidate is; it is not the sort key.
+
+The assignment page shows the **AI Suggestion Card** for the top candidate: Readiness Score ring,
+FRI, workload points, active tasks, the written reasons, and an **Explainable AI tooltip** that
+lists the same reasoning plus the scoring formula and the note that the coefficients are fixed.
+Every ranked candidate also shows its Readiness Score next to FRI, workload and active tasks.
+
+### 3. Workload & Surge Forecasting (services/forecast.py)
+
+```
+hourly_volume(day, hour) = BASE_HOURLY_VOLUME * HOUR_SHAPE[hour]
+                           * DAY_FACTOR[weekday] * (1 + NOISE_SPREAD * seeded_noise(day, hour))
+capacity_per_hour        = on-duty staff * CASES_PER_STAFF_PER_HOUR
+```
+
+`HOUR_SHAPE` is a typical emergency-department daily curve (quiet before dawn, busiest between
+17:00 and 20:00), `DAY_FACTOR` lifts weekends, and `seeded_noise()` is a hash of the date and the
+hour, so the simulated series is reproducible instead of random on every page load.
+
+The forecast is the same profile evaluated for the next 2 hours. A surge alert is raised, and
+stored as an alert row, when the forecast rises by **25% or more** over the last two hours *and*
+the forecast volume is at least 60% of capacity (a large percentage rise from a very low
+night-time base is not a surge), or when the predicted volume goes above the department's current
+capacity. The alert carries a
+staffing recommendation derived from the gap between the peak forecast and capacity, for example:
+*"AI Surge Alert: expected +40% emergency surge in the next 2 hours (peak 24.0 cases/h at 18:00).
+Prepare 2 backup nurses for 18:00 and hold non-urgent breaks for the next 2 hours."*
+
+The supervisor dashboard shows the forecast as a bar chart (recorded hours in blue, forecast hours
+in the alert colour), the predicted change, the peak hour and the capacity comparison, plus the
+alert banner when the threshold is crossed.
+
+**Demo aid.** The alert only fires when the simulated profile really crosses its threshold, which
+is late afternoon and evening. To show it at any hour in a viva, start the app with
+`CARESHIFT_FORECAST_HOUR=17 python app.py` (Windows: `set CARESHIFT_FORECAST_HOUR=17`). That pins
+the hour the simulated profile is evaluated at and changes nothing else in the application.
 
 ## Design system
 
@@ -136,9 +209,23 @@ terminal. An old or damaged file therefore never causes an error inside the app.
 If something unexpected does fail, the page shows a short reference code, the full traceback is
 printed in the terminal and appended to `careshift-errors.log` next to `app.py`.
 
+## Putting it on the internet
+
+The folder is ready for a free Render web service: `render.yaml`, `Procfile` and an empty
+`requirements.txt` are included, and `app.py` reads the `PORT` environment variable and listens on
+`0.0.0.0` when the host sets one. Locally nothing changes: with no `PORT` set it still runs on
+`http://127.0.0.1:5000`.
+
+Sessions are signed cookies, not server memory, so a restart or a second worker does not sign
+people out. The signing key comes from `CARESHIFT_SECRET` when the host provides one, otherwise
+from `.careshift-secret` next to `app.py`.
+
+Step by step, in plain language: **DEPLOY.md**.
+
 ## Notes and limitations
 
-* Sessions are held in memory: restarting the server signs everyone out.
+* Sessions are signed cookies with a 7 day lifetime. Flash messages (the short confirmations shown
+  after a redirect) are the only thing kept in memory, so they can be lost on a restart.
 * No CSRF token (prototype scope). Passwords are hashed with PBKDF2-SHA256, never stored or shown
   in plain text.
 * No patient data is stored. Tasks refer to bays and beds.

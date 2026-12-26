@@ -24,7 +24,17 @@ import web
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
-PORT = int(os.environ.get("CARESHIFT_PORT", "5000"))
+
+# Hosting platforms (Render, Railway, Fly, ...) inject PORT and expect the app
+# to listen on every interface. Locally nothing is set, so it stays on
+# http://127.0.0.1:5000 exactly as before.
+_ENV_PORT = os.environ.get("CARESHIFT_PORT") or os.environ.get("PORT") or ""
+try:
+    PORT = int(_ENV_PORT or "5000")
+except ValueError:
+    PORT = 5000
+HOST = "0.0.0.0" if _ENV_PORT else "127.0.0.1"
+HOSTED = bool(_ENV_PORT) or os.environ.get("RENDER") == "true"
 
 CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
@@ -36,6 +46,7 @@ CONTENT_TYPES = {
 }
 
 ROUTES = [
+    ("GET", r"/healthz", handlers.health),
     ("GET", r"/", handlers.home),
     ("GET", r"/login", handlers.login_get),
     ("POST", r"/login", handlers.login_post),
@@ -168,8 +179,10 @@ class CareShiftHandler(BaseHTTPRequestHandler):
         cookies = self._cookies()
         token = cookies.get(web.COOKIE_NAME, "")
         form, form_list = ({}, {}) if method == "GET" else self._read_form()
+        secure = (self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+                  or self.headers.get("X-Forwarded-Ssl", "") == "on")
         request = web.Request(token, path, {k: v[0] for k, v in parse_qs(parsed.query).items()},
-                              form, form_list)
+                              form, form_list, secure=secure)
 
         for route_method, pattern, view in COMPILED:
             if route_method != method:
@@ -250,14 +263,20 @@ def main():
         return
 
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", PORT), CareShiftHandler)
+        server = ThreadingHTTPServer((HOST, PORT), CareShiftHandler)
     except OSError as error:
-        print("Could not listen on port {}: {}".format(PORT, error), flush=True)
+        print("Could not listen on {}:{}: {}".format(HOST, PORT, error), flush=True)
         print("Another copy may already be running. Close it, or start with "
               "CARESHIFT_PORT=5055 python app.py", flush=True)
         return
 
-    print("CareShift running on http://127.0.0.1:{}  (Ctrl+C to stop)".format(PORT), flush=True)
+    print("Sessions signed with: {}".format(web.secret_source()), flush=True)
+    if HOSTED:
+        print("Hosted mode: listening on {}:{}. The database is a local file, so demo data "
+              "resets whenever the instance restarts or sleeps.".format(HOST, PORT), flush=True)
+    else:
+        print("CareShift running on http://127.0.0.1:{}  (Ctrl+C to stop)".format(PORT),
+              flush=True)
     print("Demo accounts: supervisor/super123, nurse1/nurse123, admin/admin123", flush=True)
     try:
         server.serve_forever()

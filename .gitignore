@@ -1,0 +1,6 @@
+careshift.db
+careshift.db.old-*
+careshift-errors.log
+.careshift-secret
+__pycache__/
+*.pyc

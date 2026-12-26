@@ -14,7 +14,7 @@ import views_staff
 import views_supervisor
 import web
 from security import hash_password, parse_dt, to_str, verify_password
-from services import alerts, breaks, fatigue, recommendation
+from services import alerts, breaks, fatigue, forecast, recommendation
 
 WORKLOAD_POINTS = data.WORKLOAD_LEVEL_POINTS
 
@@ -116,6 +116,11 @@ def refresh_alerts():
 # ---------------------------------------------------------------------------
 # authentication and shared account pages
 # ---------------------------------------------------------------------------
+def health(req):
+    """Health check for hosting platforms. Never touches the database."""
+    return web.Response("ok", content_type="text/plain; charset=utf-8")
+
+
 def home(req):
     user = current_user(req)
     if user is None:
@@ -148,8 +153,7 @@ def login_post(req):
     data.log_audit(dict(row), "Login", "user", row["id"],
                    "{} signed in as {}".format(username, row["role"]))
     response = web.redirect("/")
-    response.headers["Set-Cookie"] = "{}={}; Path=/; HttpOnly; SameSite=Lax".format(
-        web.COOKIE_NAME, token)
+    response.headers["Set-Cookie"] = web.session_cookie(token, secure=req.secure)
     return response
 
 
@@ -159,8 +163,7 @@ def logout(req):
         data.log_audit(user, "Logout", "user", user["id"], "{} signed out".format(user["username"]))
     web.drop_session(req.token)
     response = web.redirect("/login")
-    response.headers["Set-Cookie"] = "{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax".format(
-        web.COOKIE_NAME)
+    response.headers["Set-Cookie"] = web.clear_cookie(secure=req.secure)
     return response
 
 
@@ -232,8 +235,10 @@ def supervisor_dashboard(req):
     }
     pending_assistance = [r for r in data.assistance_requests()
                           if r["status"] in ("Pending", "Under Review")]
+    # Workload & Surge Forecasting (FR-10): forecast from the staff on duty now.
+    surge = forecast.forecast(now, len(active))
     body = views_supervisor.dashboard(stats, rows, pending_breaks, pending_assistance,
-                                      data.alerts(limit=10, unread_only=True), now)
+                                      data.alerts(limit=10, unread_only=True), now, surge)
     return render(req, user, "Dashboard", body, "dashboard")
 
 
@@ -1147,7 +1152,7 @@ def staff_profile(req):
     staff = _my_staff(req)
     summary = "Your staff record, availability and skills are managed by your supervisor."
     if staff:
-        summary = "{} · {}. Your staff record is managed by your supervisor.".format(
+        summary = "{} &middot; {}. Your staff record is managed by your supervisor.".format(
             staff["full_name"], staff["job_title"])
     return _profile(req, user, summary)
 
