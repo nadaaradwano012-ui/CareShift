@@ -125,9 +125,10 @@ def dashboard(staff, picture, shift, active_tasks, finished_tasks, notifications
             actions=button("All my tasks", "/me/tasks", "secondary", small=True)),
         requests=card("My requests", table(
             ["Type", "Reason", "Status", "When"],
-            [[esc(row["request_type"]), '<span class="sub">{}</span>'.format(
-                esc(row["reason"] or "")), badge(row["status"], _status_tone(row["status"])),
-              '<span class="sub">{}</span>'.format(fmt(row["created_at"], "%d %b %H:%M"))]
+        [["<td>{}</td>".format(esc(row["request_type"])),
+              '<td class="sub">{}</td>'.format(esc(row["reason"] or "")),
+              "<td>{}</td>".format(badge(row["status"], _status_tone(row["status"]))),
+              '<td class="sub">{}</td>'.format(fmt(row["created_at"], "%d %b %H:%M"))]
              for row in list(break_requests)[:4] + list(assistance_requests)[:4]],
             "No requests yet", "Request a break or assistance from the panels here.", "help")),
         shift=card("My shift", """
