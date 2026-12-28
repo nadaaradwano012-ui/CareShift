@@ -37,9 +37,12 @@ def dashboard(counts, role_counts, audit, staff_rows):
         for row in audit[:8]
     ]
     staff_table = [
-        [esc(row["full_name"]), '<span class="sub">{}</span>'.format(esc(row["job_title"])),
-         availability_badges(row),
-         badge("Active", "green") if row["account_active"] else badge("No active account", "grey")]
+        ["<td>{}</td>".format(esc(row["full_name"])),
+         '<td class="sub">{}</td>'.format(esc(row["job_title"])),
+         "<td>{}</td>".format(availability_badges(row)),
+         "<td>{}</td>".format(
+             badge("Active", "green") if row["account_active"]
+             else badge("No active account", "grey"))]
         for row in staff_rows
     ]
     body = page_head("Administration", "Accounts, staff profiles, roles and skills.")
@@ -75,7 +78,7 @@ def users(users_list, staff_members):
                     fmt(row["created_at"], "created %d %b %Y"))),
             "<td>{}</td>".format(badge(row["role"], {
                 "supervisor": "blue", "staff": "green", "admin": "purple"}.get(row["role"], "grey"))),
-            '<td class="sub">{}</td>'.format(esc(row["staff_name"] or "&mdash;")),
+            '<td class="sub">{}</td>'.format(esc(row["staff_name"]) if row["staff_name"] else "&mdash;"),
             "<td>{}</td>".format(badge("Active", "green") if row["is_active"]
                                  else badge("Inactive", "grey")),
             '<td><div class="row-actions">'
@@ -133,11 +136,12 @@ def users(users_list, staff_members):
 
 def staff_profiles(rows):
     table_rows = [
-        [esc(row["full_name"]), '<span class="sub">{}</span>'.format(esc(row["job_title"])),
-         '<span class="sub">{}</span>'.format(esc(row["phone"] or "&mdash;")),
-         availability_badges(row),
-         '<span class="sub">{}</span>'.format(esc(row["username"] or "no account")),
-         badge("Active", "green") if row["account_active"] else badge("Inactive", "grey")]
+        ["<td>{}</td>".format(esc(row["full_name"])),
+         '<td class="sub">{}</td>'.format(esc(row["job_title"])),
+         '<td class="sub">{}</td>'.format(esc(row["phone"]) if row["phone"] else "&mdash;"),
+         "<td>{}</td>".format(availability_badges(row)),
+         '<td class="sub">{}</td>'.format(esc(row["username"] or "no account")),
+         "<td>{}</td>".format(badge("Active", "green") if row["account_active"] else badge("Inactive", "grey"))]
         for row in rows
     ]
     body = page_head("Staff profiles", "Read-only view for administration. Supervisors edit "
@@ -150,8 +154,9 @@ def staff_profiles(rows):
 
 def roles(role_counts, permissions):
     rows = [
-        [esc(role), '<td class="num">{}</td>'.format(role_counts.get(role, 0)),
-         '<span class="sub">{}</span>'.format(esc(description))]
+        ["<td>{}</td>".format(esc(role)),
+         '<td class="num">{}</td>'.format(role_counts.get(role, 0)),
+         '<td class="sub">{}</td>'.format(esc(description))]
         for role, description in permissions
     ]
     body = page_head("Role management", "The three roles are fixed in this prototype; this page "
@@ -179,7 +184,8 @@ def roles(role_counts, permissions):
 
 def skills(skills_list):
     rows = [
-        [esc(row["name"]), '<td class="num">{}</td>'.format(row["staff_count"]),
+        ["<td>{}</td>".format(esc(row["name"])),
+         '<td class="num">{}</td>'.format(row["staff_count"]),
          '<td class="num">{}</td>'.format(row["task_count"])]
         for row in skills_list
     ]
